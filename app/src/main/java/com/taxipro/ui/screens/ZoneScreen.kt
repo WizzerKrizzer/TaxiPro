@@ -1,5 +1,6 @@
 package com.taxipro.ui.screens
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -14,8 +15,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,11 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.google.android.gms.maps.CameraUpdateFactory
-import com.google.android.gms.maps.model.CameraPosition
-import com.google.android.gms.maps.model.LatLng
-import com.google.android.gms.maps.model.LatLngBounds
-import com.google.maps.android.compose.*
+import org.maplibre.android.geometry.LatLng
 import com.taxipro.data.ads.CreditFeature
 import com.taxipro.data.ads.MAX_CREDIT_ZONE_SLOTS
 import com.taxipro.data.ads.ZONE_SLOT_CREDIT_COST
@@ -55,8 +53,8 @@ fun ZoneScreen(
 ) {
     val tc    = LocalThemeColors.current
     val st    = LocalStrings.current
-    val zones by rideVm.allZones.collectAsState(initial = emptyList())
-    val rides by rideVm.allRides.collectAsState(initial = emptyList())
+    val zones by rideVm.allZones.collectAsStateWithLifecycle(initialValue = emptyList())
+    val rides by rideVm.allRides.collectAsStateWithLifecycle(initialValue = emptyList())
 
     var selectedTab  by remember { mutableIntStateOf(0) }
     var zoneToEdit   by remember { mutableStateOf<Zone?>(null) }
@@ -84,7 +82,7 @@ fun ZoneScreen(
                 },
                 navigationIcon = {
                     IconButton(onClick = { onNavigate("more") }) {
-                        Icon(Icons.Default.ArrowBack, null, tint = tc.accent)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = tc.accent)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = tc.background)
@@ -170,7 +168,7 @@ fun ZoneScreen(
     }
 }
 
-// ── Tab 1: Zone list ──────────────────────────────────────────────────────────
+// Tab 1: Zone list
 
 @Composable
 private fun ZoneListTab(
@@ -314,7 +312,7 @@ private fun ZoneCard(
     }
 }
 
-// ── Zone map preview dialog ───────────────────────────────────────────────────
+// Zone map preview dialog
 
 @Composable
 private fun ZoneMapPreviewDialog(
@@ -325,21 +323,11 @@ private fun ZoneMapPreviewDialog(
     val tc     = LocalThemeColors.current
     val points = remember(zone.pointsJson) { parseZonePoints(zone.pointsJson) }
     val color  = Color(zone.color)
-
-    val cameraState = rememberCameraPositionState {
-        val center = if (points.isNotEmpty()) LatLng(
-            points.map { it.latitude }.average(),
-            points.map { it.longitude }.average()
-        ) else LatLng(42.15, 24.75)
-        position = CameraPosition.fromLatLngZoom(center, 12f)
-    }
-
-    // Fit camera to zone bounds once map is ready
-    LaunchedEffect(points) {
-        if (points.size >= 2) {
-            val builder = LatLngBounds.Builder()
-            points.forEach { builder.include(it) }
-            cameraState.animate(CameraUpdateFactory.newLatLngBounds(builder.build(), 80))
+    val mapCenter = remember(points) {
+        if (points.isNotEmpty()) {
+            points.map { it.latitude }.average() to points.map { it.longitude }.average()
+        } else {
+            42.15 to 24.75
         }
     }
 
@@ -352,39 +340,32 @@ private fun ZoneMapPreviewDialog(
     ) {
         Box(Modifier.fillMaxSize().background(tc.background)) {
 
-            GoogleMap(
-                modifier            = Modifier.fillMaxSize(),
-                cameraPositionState = cameraState,
-                uiSettings          = MapUiSettings(
-                    zoomControlsEnabled     = true,
-                    myLocationButtonEnabled = false,
-                ),
-            ) {
-                // All other zones faded
-                allZones.filter { it.id != zone.id }.forEach { other ->
-                    val pts = remember(other.pointsJson) { parseZonePoints(other.pointsJson) }
-                    if (pts.size >= 3) {
-                        Polygon(
-                            points      = pts,
-                            fillColor   = Color(other.color).copy(alpha = if (other.parentZoneId > 0L) 0.16f else 0.10f),
-                            strokeColor = Color(other.color).copy(alpha = if (other.parentZoneId > 0L) 0.48f else 0.30f),
+            MapLibreRouteMap(
+                modifier = Modifier.fillMaxSize(),
+                polygons = allZones
+                    .filter { it.id != zone.id }
+                    .mapNotNull { other ->
+                        val pts = parseZonePoints(other.pointsJson)
+                        if (pts.size < 3) null else MapLibrePolygonShape(
+                            points = pts.map { it.latitude to it.longitude },
+                            fillColor = Color(other.color),
+                            strokeColor = Color(other.color),
+                            fillOpacity = if (other.parentZoneId > 0L) 0.16f else 0.10f,
+                            strokeOpacity = if (other.parentZoneId > 0L) 0.48f else 0.30f,
                             strokeWidth = if (other.parentZoneId > 0L) 3f else 2f,
-                            clickable   = false,
                         )
-                    }
-                }
-
-                // Selected zone highlighted
-                if (points.size >= 3) {
-                    Polygon(
-                        points      = points,
-                        fillColor   = color.copy(alpha = if (zone.parentZoneId > 0L) 0.42f else 0.35f),
-                        strokeColor = color,
-                        strokeWidth = if (zone.parentZoneId > 0L) 6f else 5f,
-                        clickable   = false,
-                    )
-                }
-            }
+                    } + listOfNotNull(
+                        if (points.size < 3) null else MapLibrePolygonShape(
+                            points = points.map { it.latitude to it.longitude },
+                            fillColor = color,
+                            strokeColor = color,
+                            fillOpacity = if (zone.parentZoneId > 0L) 0.42f else 0.35f,
+                            strokeWidth = if (zone.parentZoneId > 0L) 6f else 5f,
+                        )
+                    ),
+                fallbackCenter = mapCenter,
+                fallbackZoom = 12.0,
+            )
 
             // Top bar overlay
             Row(
@@ -414,9 +395,16 @@ private fun ZoneMapPreviewDialog(
     }
 }
 
-// ── Tab 2: Zone statistics ────────────────────────────────────────────────────
+// Tab 2: Zone statistics
 
 private enum class ZoneSortOrder { PICKUPS, DROPOFFS, TOTAL_REVENUE, AVG_REVENUE, AVG_KM, AVG_TIP, AVG_WAIT }
+
+private data class ZoneStatsCacheKey(
+    val rideIds: List<Long>,
+    val zoneIds: List<Long>,
+    val waitIds: List<Long>,
+    val outsideLabel: String,
+)
 
 private data class ZoneRouteNames(
     val from: String,
@@ -443,11 +431,11 @@ private fun ZoneDirectionFilters(
     fromZoneName: String?,
     toZoneName: String?,
     kmText: String,
-    fareText: String,
-    durationText: String,
+    fareFilterText: String,
+    durationFilterText: String,
     kmIsMin: Boolean,
-    fareIsMin: Boolean,
-    durationIsMin: Boolean,
+    fareFilterIsMin: Boolean,
+    durationFilterIsMin: Boolean,
     onFromSelected: (String?) -> Unit,
     onToSelected: (String?) -> Unit,
     onKmChange: (String) -> Unit,
@@ -490,7 +478,7 @@ private fun ZoneDirectionFilters(
                     fontWeight = FontWeight.SemiBold,
                 )
                 if (fromZoneName != null || toZoneName != null ||
-                    kmText.isNotBlank() || fareText.isNotBlank() || durationText.isNotBlank()
+                    kmText.isNotBlank() || fareFilterText.isNotBlank() || durationFilterText.isNotBlank()
                 ) {
                     TextButton(onClick = onClear, contentPadding = PaddingValues(horizontal = 8.dp)) {
                         Icon(Icons.Default.Clear, null, modifier = Modifier.size(14.dp))
@@ -522,10 +510,10 @@ private fun ZoneDirectionFilters(
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ZoneNumberFilter(filterText.km, kmText, settings.distanceUnit.shortLabel, kmIsMin, Modifier.weight(1f), onToggleKmMode, onKmChange, onApplyKm)
-                ZoneNumberFilter(filterText.amount, fareText, settings.currency.symbol, fareIsMin, Modifier.weight(1f), onToggleFareMode, onFareChange, onApplyFare)
-                ZoneNumberFilter(filterText.time, durationText, filterText.minutesShort, durationIsMin, Modifier.weight(1f), onToggleDurationMode, onDurationChange, onApplyDuration)
+                ZoneNumberFilter(filterText.amount, fareFilterText, settings.currency.symbol, fareFilterIsMin, Modifier.weight(1f), onToggleFareMode, onFareChange, onApplyFare)
+                ZoneNumberFilter(filterText.time, durationFilterText, filterText.minutesShort, durationFilterIsMin, Modifier.weight(1f), onToggleDurationMode, onDurationChange, onApplyDuration)
             }
-val summary = when {
+            val summary = when {
                 fromZoneName != null && toZoneName != null -> filterText.onlyRoute.format(fromZoneName, toZoneName)
                 fromZoneName != null -> filterText.onlyFrom.format(fromZoneName)
                 toZoneName != null -> filterText.onlyTo.format(toZoneName)
@@ -671,7 +659,7 @@ private fun ZoneStatsTab(zones: List<Zone>, rides: List<com.taxipro.data.db.Ride
     val nowMs = remember { System.currentTimeMillis() }
     var filterFromMs by remember { mutableStateOf<Long?>(pfStartOfDay(nowMs)) }
     var filterToMs   by remember { mutableStateOf<Long?>(pfEndOfDay(nowMs)) }
-    val allZoneWaitSessions by rideVm.allZoneWaitSessions.collectAsState(initial = emptyList())
+    val allZoneWaitSessions by rideVm.allZoneWaitSessions.collectAsStateWithLifecycle(initialValue = emptyList())
 
     // ── Date filtering ──────────────────────────────────────────────────
     val dateFilteredRides = remember(rides, filterFromMs, filterToMs) {
@@ -721,13 +709,22 @@ private fun ZoneStatsTab(zones: List<Zone>, rides: List<com.taxipro.data.db.Ride
     var computedStats  by remember {
         mutableStateOf(Pair(emptyList<ZoneStat>(), emptyList<ZoneRouteStat>()))
     }
+    var computedStatsKey by remember { mutableStateOf<ZoneStatsCacheKey?>(null) }
 
     LaunchedEffect(filteredRides, zones, filteredZoneWaits) {
+        val key = ZoneStatsCacheKey(
+            rideIds = filteredRides.map { it.id },
+            zoneIds = zones.map { it.id },
+            waitIds = filteredZoneWaits.map { it.id },
+            outsideLabel = st.zones.outsideZones,
+        )
+        if (computedStatsKey == key) return@LaunchedEffect
         isLoadingStats = true
         val result = withContext(Dispatchers.Default) {
             computeZoneStats(filteredRides, zones, st.zones.outsideZones, filteredZoneWaits)
         }
         computedStats  = result
+        computedStatsKey = key
         isLoadingStats = false
     }
 
@@ -753,134 +750,137 @@ private fun ZoneStatsTab(zones: List<Zone>, rides: List<com.taxipro.data.db.Ride
     val sortLabel = when (sortOrder) {
         ZoneSortOrder.PICKUPS       -> st.zones.sortByPickups
         ZoneSortOrder.DROPOFFS      -> st.zones.sortByDropoffs
-        ZoneSortOrder.TOTAL_REVENUE -> "Оборот"
+        ZoneSortOrder.TOTAL_REVENUE -> st.totalRevenue
         ZoneSortOrder.AVG_REVENUE   -> st.zones.sortByRevenue
         ZoneSortOrder.AVG_KM        -> st.zones.sortByAvgKm
         ZoneSortOrder.AVG_TIP       -> st.zones.sortByAvgTip
-        ZoneSortOrder.AVG_WAIT      -> "Чакане"
+        ZoneSortOrder.AVG_WAIT      -> st.zones.avgWaitTimeLabel
     }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // ── Date filter chips ───────────────────────────────────────────
-        PeriodFilterRow(
-            onRangeChanged = { f, t -> filterFromMs = f; filterToMs = t },
-            initialPeriod = ActivePeriod.TODAY,
-        )
+        item {
+            PeriodFilterRow(
+                onRangeChanged = { f, t -> filterFromMs = f; filterToMs = t },
+                initialPeriod = ActivePeriod.TODAY,
+            )
+        }
 
-        ZoneDirectionFilters(
-            zones          = zones,
-            outsideLabel   = st.zones.outsideZones,
-            fromZoneName   = fromZoneName,
-            toZoneName     = toZoneName,
-            kmText = kmFilterText,
-            fareText = fareFilterText,
-            durationText = durationFilterText,
-            kmIsMin = kmFilterIsMin,
-            fareIsMin = fareFilterIsMin,
-            durationIsMin = durationFilterIsMin,
-            onFromSelected = { fromZoneName = it },
-            onToSelected   = { toZoneName = it },
-            onKmChange = { kmFilterText = it },
-            onFareChange = { fareFilterText = it },
-            onDurationChange = { durationFilterText = it },
-            onToggleKmMode = { kmFilterIsMin = !kmFilterIsMin; appliedKmFilterIsMin = kmFilterIsMin; if (kmFilterText.isNotBlank()) appliedKmFilterText = kmFilterText },
-            onToggleFareMode = { fareFilterIsMin = !fareFilterIsMin; appliedFareFilterIsMin = fareFilterIsMin; if (fareFilterText.isNotBlank()) appliedFareFilterText = fareFilterText },
-            onToggleDurationMode = { durationFilterIsMin = !durationFilterIsMin; appliedDurationFilterIsMin = durationFilterIsMin; if (durationFilterText.isNotBlank()) appliedDurationFilterText = durationFilterText },
-            onApplyKm = { appliedKmFilterText = kmFilterText; appliedKmFilterIsMin = kmFilterIsMin },
-            onApplyFare = { appliedFareFilterText = fareFilterText; appliedFareFilterIsMin = fareFilterIsMin },
-            onApplyDuration = { appliedDurationFilterText = durationFilterText; appliedDurationFilterIsMin = durationFilterIsMin },
-            onClear        = {
-                fromZoneName = null
-                toZoneName = null
-                kmFilterText = ""
-                fareFilterText = ""
-                durationFilterText = ""
-                kmFilterIsMin = true
-                fareFilterIsMin = true
-                durationFilterIsMin = true
-                appliedKmFilterText = ""
-                appliedFareFilterText = ""
-                appliedDurationFilterText = ""
-                appliedKmFilterIsMin = true
-                appliedFareFilterIsMin = true
-                appliedDurationFilterIsMin = true
-            },
-        )
+        item {
+            ZoneDirectionFilters(
+                zones = zones,
+                outsideLabel = st.zones.outsideZones,
+                fromZoneName = fromZoneName,
+                toZoneName = toZoneName,
+                kmText = kmFilterText,
+                fareFilterText = fareFilterText,
+                durationFilterText = durationFilterText,
+                kmIsMin = kmFilterIsMin,
+                fareFilterIsMin = fareFilterIsMin,
+                durationFilterIsMin = durationFilterIsMin,
+                onFromSelected = { fromZoneName = it },
+                onToSelected = { toZoneName = it },
+                onKmChange = { kmFilterText = it },
+                onFareChange = { fareFilterText = it },
+                onDurationChange = { durationFilterText = it },
+                onToggleKmMode = { kmFilterIsMin = !kmFilterIsMin; appliedKmFilterIsMin = kmFilterIsMin; if (kmFilterText.isNotBlank()) appliedKmFilterText = kmFilterText },
+                onToggleFareMode = { fareFilterIsMin = !fareFilterIsMin; appliedFareFilterIsMin = fareFilterIsMin; if (fareFilterText.isNotBlank()) appliedFareFilterText = fareFilterText },
+                onToggleDurationMode = { durationFilterIsMin = !durationFilterIsMin; appliedDurationFilterIsMin = durationFilterIsMin; if (durationFilterText.isNotBlank()) appliedDurationFilterText = durationFilterText },
+                onApplyKm = { appliedKmFilterText = kmFilterText; appliedKmFilterIsMin = kmFilterIsMin },
+                onApplyFare = { appliedFareFilterText = fareFilterText; appliedFareFilterIsMin = fareFilterIsMin },
+                onApplyDuration = { appliedDurationFilterText = durationFilterText; appliedDurationFilterIsMin = durationFilterIsMin },
+                onClear = {
+                    fromZoneName = null
+                    toZoneName = null
+                    kmFilterText = ""
+                    fareFilterText = ""
+                    durationFilterText = ""
+                    kmFilterIsMin = true
+                    fareFilterIsMin = true
+                    durationFilterIsMin = true
+                    appliedKmFilterText = ""
+                    appliedFareFilterText = ""
+                    appliedDurationFilterText = ""
+                    appliedKmFilterIsMin = true
+                    appliedFareFilterIsMin = true
+                    appliedDurationFilterIsMin = true
+                },
+            )
+        }
 
-        // ── Large range warning ─────────────────────────────────────────
         if (showLargeWarning) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(tc.accent.copy(alpha = 0.1f), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment     = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(Icons.Default.Info, null, tint = tc.accent, modifier = Modifier.size(16.dp))
-                Text(st.zones.largeRangeWarning, color = tc.accent, fontSize = 12.sp)
+            item {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(tc.accent.copy(alpha = 0.1f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Default.Info, null, tint = tc.accent, modifier = Modifier.size(16.dp))
+                    Text(st.zones.largeRangeWarning, color = tc.accent, fontSize = 12.sp)
+                }
             }
         }
 
-        // ── Loading indicator ───────────────────────────────────────────
         if (isLoadingStats) {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 8.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CircularProgressIndicator(color = tc.accent, modifier = Modifier.size(28.dp))
-                Spacer(Modifier.width(12.dp))
-                Text(st.loadingLabel, color = tc.muted, fontSize = 13.sp)
+            item {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(color = tc.accent, modifier = Modifier.size(28.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Text(st.loadingLabel, color = tc.muted, fontSize = 13.sp)
+                }
             }
         }
 
-        if (!isLoadingStats && (filteredRides.isEmpty() || zoneStats.isEmpty())) {
-            Box(Modifier.fillMaxWidth().padding(top = 48.dp),
-                contentAlignment = Alignment.Center) {
-                Text(
-                    if (zones.isEmpty()) st.zones.noZonesYet else st.zones.noRidesForZones,
-                    color = tc.muted, fontSize = 14.sp, textAlign = TextAlign.Center
-                )
+        if (!isLoadingStats && ((filteredRides.isEmpty() && filteredZoneWaits.isEmpty()) || zoneStats.isEmpty())) {
+            item {
+                Box(Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        if (zones.isEmpty()) st.zones.noZonesYet else st.zones.noRidesForZones,
+                        color = tc.muted,
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
         } else {
-            Box {
+            item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box {
                         OutlinedButton(
                             onClick = { showSortMenu = true },
-                            shape   = RoundedCornerShape(10.dp),
-                            colors  = ButtonDefaults.outlinedButtonColors(contentColor = tc.accent),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = tc.accent),
                         ) {
-                            Icon(Icons.Default.Sort, null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.AutoMirrored.Filled.Sort, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(sortLabel, fontSize = 12.sp)
                         }
                         DropdownMenu(
-                            expanded         = showSortMenu,
+                            expanded = showSortMenu,
                             onDismissRequest = { showSortMenu = false },
-                            modifier         = Modifier.background(tc.card),
+                            modifier = Modifier.background(tc.card),
                         ) {
                             listOf(
-                                ZoneSortOrder.PICKUPS       to st.zones.sortByPickups,
-                                ZoneSortOrder.DROPOFFS      to st.zones.sortByDropoffs,
-                                ZoneSortOrder.TOTAL_REVENUE to "Оборот",
-                                ZoneSortOrder.AVG_REVENUE   to st.zones.sortByRevenue,
-                                ZoneSortOrder.AVG_KM        to st.zones.sortByAvgKm,
-                                ZoneSortOrder.AVG_TIP       to st.zones.sortByAvgTip,
-                                ZoneSortOrder.AVG_WAIT      to "Чакане",
+                                ZoneSortOrder.PICKUPS to st.zones.sortByPickups,
+                                ZoneSortOrder.DROPOFFS to st.zones.sortByDropoffs,
+                                ZoneSortOrder.TOTAL_REVENUE to st.totalRevenue,
+                                ZoneSortOrder.AVG_REVENUE to st.zones.sortByRevenue,
+                                ZoneSortOrder.AVG_KM to st.zones.sortByAvgKm,
+                                ZoneSortOrder.AVG_TIP to st.zones.sortByAvgTip,
+                                ZoneSortOrder.AVG_WAIT to st.zones.avgWaitTimeLabel,
                             ).forEach { (order, label) ->
                                 DropdownMenuItem(
-                                    text    = {
-                                        Text(label,
-                                            color = if (sortOrder == order) tc.accent else tc.textPrimary)
-                                    },
+                                    text = { Text(label, color = if (sortOrder == order) tc.accent else tc.textPrimary) },
                                     onClick = { sortOrder = order; showSortMenu = false },
                                 )
                             }
@@ -896,61 +896,61 @@ private fun ZoneStatsTab(zones: List<Zone>, rides: List<com.taxipro.data.db.Ride
                 }
             }
 
-            sortedStats.take(visibleZoneStatCount).forEach { stat ->
-                key(stat.zone?.id ?: stat.zoneName) {
-                    ZoneStatCard(
-                        stat     = stat,
-                        settings = settings,
-                        onClick  = { selectedStat = stat },
-                    )
-                }
+            items(items = sortedStats.take(visibleZoneStatCount), key = { it.zone?.id ?: it.zoneName }) { stat ->
+                ZoneStatCard(
+                    stat = stat,
+                    settings = settings,
+                    onClick = { selectedStat = stat },
+                )
             }
+
             if (visibleZoneStatCount < sortedStats.size) {
-                OutlinedButton(
-                    onClick = { visibleZoneStatCount += 30 },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, tc.accent),
-                ) {
-                    Text(
-                        filterText.loadMore.format(sortedStats.size - visibleZoneStatCount),
-                        color = tc.accent,
-                        fontWeight = FontWeight.Bold,
-                    )
+                item {
+                    OutlinedButton(
+                        onClick = { visibleZoneStatCount += 30 },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, tc.accent),
+                    ) {
+                        Text(
+                            filterText.loadMore.format(sortedStats.size - visibleZoneStatCount),
+                            color = tc.accent,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                 }
             }
 
-            HorizontalDivider(color = tc.surface, modifier = Modifier.padding(vertical = 4.dp))
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment     = Alignment.CenterVertically
-            ) {
-                Text(st.zones.zoneRoutesTitle, color = tc.textPrimary,
-                    fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                IconButton(onClick = { showRoutes = !showRoutes }) {
-                    Icon(
-                        if (showRoutes) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        null, tint = tc.muted
-                    )
+            item {
+                HorizontalDivider(color = tc.surface, modifier = Modifier.padding(vertical = 4.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(st.zones.zoneRoutesTitle, color = tc.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    IconButton(onClick = { showRoutes = !showRoutes }) {
+                        Icon(
+                            if (showRoutes) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            null,
+                            tint = tc.muted,
+                        )
+                    }
                 }
             }
 
             if (showRoutes) {
-                routeStats.take(20).forEach { route ->
-                    key("${route.fromZone}->${route.toZone}") {
-                        RouteStatRow(route = route, settings = settings)
-                    }
+                items(items = routeStats.take(20), key = { "${it.fromZone}->${it.toZone}" }) { route ->
+                    RouteStatRow(route = route, settings = settings)
                 }
             }
         }
 
-        Spacer(Modifier.height(80.dp))
+        item { Spacer(Modifier.height(80.dp)) }
     }
-
     // ── Custom date range picker dialog ─────────────────────────────────
     // ── Zone drill-down dialog ──────────────────────────────────────────
-    val allShifts by rideVm.allShifts.collectAsState(initial = emptyList())
+    val allShifts by rideVm.allShifts.collectAsStateWithLifecycle(initialValue = emptyList())
 
     selectedStat?.let { stat ->
         ZoneDrillDownDialog(
@@ -994,31 +994,88 @@ private fun ZoneStatCard(
                 Text(stat.zoneName, color = tc.textPrimary,
                     fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
                     MiniZoneStat("${stat.pickupCount}",  st.zones.pickupsLabel,      tc.accent)
                     MiniZoneStat("${stat.dropoffCount}", st.zones.dropoffsLabel,     tc.blue)
                     MiniZoneStat(settings.formatPrice(stat.avgRevenue), st.zones.avgPickupFareLabel, tc.green)
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
                     MiniZoneStat("%.1f km".format(stat.avgKm),          st.zones.avgPickupKmLabel,  tc.muted)
+                    MiniZoneStat(
+                        formatZoneWait(stat.avgWaitMs, st.hoursAbbr, st.minAbbr),
+                        st.zones.avgWaitTimeLabel,
+                        tc.purple,
+                        helpText = st.zones.avgWaitTimeHelp,
+                    )
                 }
             }
         }
     }
 }
 
-private fun formatZoneWait(totalMs: Long): String {
+private fun formatZoneWait(totalMs: Long, hoursAbbr: String, minAbbr: String): String {
     val totalMinutes = (totalMs / 60_000L).coerceAtLeast(0L)
     val hours = totalMinutes / 60
     val minutes = totalMinutes % 60
-    return if (hours > 0) "${hours}ч ${minutes}м" else "${minutes}м"
+    return if (hours > 0) "${hours}$hoursAbbr ${minutes}$minAbbr" else "${minutes}$minAbbr"
 }
 
 @Composable
-private fun MiniZoneStat(value: String, label: String, color: Color) {
+private fun MiniZoneStat(
+    value: String,
+    label: String,
+    color: Color,
+    helpText: String? = null,
+) {
     val tc = LocalThemeColors.current
+    var showHelp by remember { mutableStateOf(false) }
+
+    if (showHelp && helpText != null) {
+        AlertDialog(
+            onDismissRequest = { showHelp = false },
+            containerColor = tc.card,
+            title = {
+                Text(label, color = tc.textPrimary, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(helpText, color = tc.muted)
+            },
+            confirmButton = {
+                TextButton(onClick = { showHelp = false }) {
+                    Text("OK", color = tc.accent, fontWeight = FontWeight.Bold)
+                }
+            },
+        )
+    }
+
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(value, color = color, fontSize = 13.sp,
             fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-        Text(label, color = tc.muted, fontSize = 9.sp)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Text(label, color = tc.muted, fontSize = 9.sp)
+            if (helpText != null) {
+                Box(
+                    modifier = Modifier
+                        .size(13.dp)
+                        .clip(CircleShape)
+                        .background(tc.accent.copy(alpha = 0.16f))
+                        .clickable { showHelp = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("?", color = tc.accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
     }
 }
 
@@ -1061,7 +1118,7 @@ private fun ZoneDrillDownDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.ArrowBack, null, tint = tc.accent)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = tc.accent)
                     }
                     Box(Modifier.size(12.dp).background(color, CircleShape))
                     Spacer(Modifier.width(8.dp))
@@ -1082,73 +1139,93 @@ private fun ZoneDrillDownDialog(
                 }
 
                 // ── Scrollable content ────────────────────────────────────
-                Column(
-                    Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    item {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .background(tc.card, RoundedCornerShape(12.dp))
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                        ) {
+                            DrillStat("${stat.pickupCount}", st.zones.pickupsLabel, tc.accent)
+                            DrillStat("${stat.dropoffCount}", st.zones.dropoffsLabel, tc.blue)
+                            DrillStat(
+                                formatZoneWait(stat.avgWaitMs, st.hoursAbbr, st.minAbbr),
+                                st.zones.avgWaitTimeLabel,
+                                tc.purple,
+                            )
+                        }
+                    }
 
                     // Pickups section
-                    DrillDownSectionHeader(
-                        label = st.zones.pickupsSection,
-                        count = stat.pickupCount,
-                        color = tc.accent,
-                    )
-                    if (stat.pickupRides.isEmpty()) {
-                        Text(
-                            st.zones.noPickupsInZone,
-                            color    = tc.muted,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(start = 8.dp, bottom = 6.dp),
+                    item {
+                        DrillDownSectionHeader(
+                            label = st.zones.pickupsSection,
+                            count = stat.pickupCount,
+                            color = tc.accent,
                         )
+                    }
+                    if (stat.pickupRides.isEmpty()) {
+                        item {
+                            Text(
+                                st.zones.noPickupsInZone,
+                                color    = tc.muted,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(start = 8.dp, bottom = 6.dp),
+                            )
+                        }
                     } else {
-                        stat.pickupRides.forEach { ride ->
-                            key(ride.id) {
-                                DrillDownRideCard(
-                                    ride      = ride,
-                                    allZones  = allZones,
-                                    allShifts = allShifts,
-                                    settings  = settings,
-                                    isPickup  = true,
-                                    onClick   = { selectedRide = ride },
-                                )
-                            }
+                        items(items = stat.pickupRides, key = { "pickup-${it.id}" }) { ride ->
+                            DrillDownRideCard(
+                                ride      = ride,
+                                allZones  = allZones,
+                                allShifts = allShifts,
+                                settings  = settings,
+                                isPickup  = true,
+                                onClick   = { selectedRide = ride },
+                            )
                         }
                     }
 
-                    Spacer(Modifier.height(6.dp))
+                    item { Spacer(Modifier.height(6.dp)) }
 
                     // Dropoffs section
-                    DrillDownSectionHeader(
-                        label = st.zones.dropoffsSection,
-                        count = stat.dropoffCount,
-                        color = tc.blue,
-                    )
-                    if (stat.dropoffRides.isEmpty()) {
-                        Text(
-                            st.zones.noDropoffsInZone,
-                            color    = tc.muted,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(start = 8.dp, bottom = 6.dp),
+                    item {
+                        DrillDownSectionHeader(
+                            label = st.zones.dropoffsSection,
+                            count = stat.dropoffCount,
+                            color = tc.blue,
                         )
+                    }
+                    if (stat.dropoffRides.isEmpty()) {
+                        item {
+                            Text(
+                                st.zones.noDropoffsInZone,
+                                color    = tc.muted,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(start = 8.dp, bottom = 6.dp),
+                            )
+                        }
                     } else {
-                        stat.dropoffRides.forEach { ride ->
-                            key("dropoff-${ride.id}") {
-                                DrillDownRideCard(
-                                    ride      = ride,
-                                    allZones  = allZones,
-                                    allShifts = allShifts,
-                                    settings  = settings,
-                                    isPickup  = false,
-                                    onClick   = { selectedRide = ride },
-                                )
-                            }
+                        items(items = stat.dropoffRides, key = { "dropoff-${it.id}" }) { ride ->
+                            DrillDownRideCard(
+                                ride      = ride,
+                                allZones  = allZones,
+                                allShifts = allShifts,
+                                settings  = settings,
+                                isPickup  = false,
+                                onClick   = { selectedRide = ride },
+                            )
                         }
                     }
 
-                    Spacer(Modifier.height(80.dp))
+                    item { Spacer(Modifier.height(80.dp)) }
                 }
             }
         }
@@ -1213,7 +1290,7 @@ private fun DrillDownRideCard(
 
     // Duration
     val durationSec  = if (ride.endTime > ride.startTime) (ride.endTime - ride.startTime) / 1000L else 0L
-    val durationText = when {
+    val durationFilterText = when {
         durationSec >= 3600 -> "%dh %02dm".format(durationSec / 3600, (durationSec % 3600) / 60)
         durationSec >= 60   -> "%dm %02ds".format(durationSec / 60, durationSec % 60)
         durationSec > 0     -> "${durationSec}s"
@@ -1304,7 +1381,7 @@ private fun DrillDownRideCard(
                     color = tc.muted,
                 )
                 DrillStat(
-                    value = durationText,
+                    value = durationFilterText,
                     label = st.durationField,
                     color = tc.muted,
                 )
@@ -1378,7 +1455,7 @@ internal fun ZoneRideDetailDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.ArrowBack, null, tint = tc.accent)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = tc.accent)
                     }
                     Column(Modifier.weight(1f)) {
                         Text(
@@ -1422,13 +1499,13 @@ internal fun ZoneRideDetailDialog(
                 ) {
                     val durationSec = if (ride.endTime > ride.startTime)
                         (ride.endTime - ride.startTime) / 1000L else 0L
-                    val durationText = when {
+                    val durationFilterText = when {
                         durationSec >= 3600 -> "%dh %02dm".format(durationSec / 3600, (durationSec % 3600) / 60)
                         durationSec >= 60   -> "%dm %02ds".format(durationSec / 60, durationSec % 60)
                         else                -> "${durationSec}s"
                     }
                     DrillStat("%.1f km".format(ride.kilometers), st.kilometersLabel, tc.muted)
-                    DrillStat(durationText,                       st.durationField,  tc.blue)
+                    DrillStat(durationFilterText,                       st.durationField,  tc.blue)
                     if (ride.tip > 0.0)
                         DrillStat(settings.formatPrice(ride.tip), st.tipLabel,       tc.accent)
                     if (ride.waitMinutes > 0.0)
@@ -1490,34 +1567,17 @@ internal fun ZoneRideDetailDialog(
 @Composable
 private fun ZoneRideRouteMap(points: List<LatLng>, startTitle: String, endTitle: String) {
     val tc            = LocalThemeColors.current
-    val boundsBuilder = remember(points) {
-        LatLngBounds.Builder().also { b -> points.forEach { b.include(it) } }
-    }
-    val bounds   = remember(points) { boundsBuilder.build() }
-    val camState = rememberCameraPositionState {
-        position = CameraPosition.fromLatLngZoom(bounds.center, 13f)
-    }
-    LaunchedEffect(points) {
-        camState.animate(CameraUpdateFactory.newLatLngBounds(bounds, 60), durationMs = 500)
-    }
-    val startMarkerState = remember(points) { MarkerState(position = points.first()) }
-    val endMarkerState   = remember(points) { MarkerState(position = points.last()) }
-
-    GoogleMap(
-        modifier            = Modifier.fillMaxWidth().height(240.dp),
-        cameraPositionState = camState,
-        uiSettings          = MapUiSettings(
-            zoomControlsEnabled     = false,
-            myLocationButtonEnabled = false,
-            mapToolbarEnabled       = false,
+    MapLibreRouteMap(
+        modifier = Modifier.fillMaxWidth().height(240.dp),
+        routes = listOf(points.map { it.latitude to it.longitude }),
+        routeColors = listOf(tc.accent),
+        markers = listOfNotNull(
+            points.firstOrNull()?.let { MapLibreMarkerPoint(it.latitude, it.longitude, Color(0xFF4CAF50)) },
+            points.lastOrNull()?.let { MapLibreMarkerPoint(it.latitude, it.longitude, Color(0xFFF44336)) },
         ),
-    ) {
-        Polyline(points = points, color = tc.accent, width = 14f)
-        Marker(state = startMarkerState, title = startTitle,
-            icon = createLabeledMarker(android.graphics.Color.parseColor("#4CAF50"), "S"), zIndex = 2f)
-        Marker(state = endMarkerState, title = endTitle,
-            icon = createLabeledMarker(android.graphics.Color.parseColor("#F44336"), "E"), zIndex = 2f)
-    }
+        fallbackCenter = points.firstOrNull()?.let { it.latitude to it.longitude } ?: (42.15 to 24.75),
+        fallbackZoom = 13.0,
+    )
 }
 
 // ── Route statistics row ──────────────────────────────────────────────────────

@@ -1,6 +1,7 @@
 package com.taxipro.data.db
 
-import com.google.android.gms.maps.model.LatLng
+import android.util.LruCache
+import org.maplibre.android.geometry.LatLng
 
 // ── Palette of 12 vivid, distinct zone colors (ARGB) ─────────────
 val ZONE_PALETTE: List<Int> = listOf(
@@ -21,12 +22,16 @@ val ZONE_PALETTE: List<Int> = listOf(
 // ── JSON parser ───────────────────────────────────────────────────
 
 /** Parse "[[lat,lng],[lat,lng],...]" into a list of LatLng. */
+private val zonePointsCache = LruCache<String, List<LatLng>>(512)
+
 fun parseZonePoints(json: String): List<LatLng> {
     if (json == "[]" || json.isBlank()) return emptyList()
+    zonePointsCache.get(json)?.let { return it }
     return Regex("""\[([+-]?\d+\.?\d*),([+-]?\d+\.?\d*)\]""")
         .findAll(json)
         .map { LatLng(it.groupValues[1].toDouble(), it.groupValues[2].toDouble()) }
         .toList()
+        .also { zonePointsCache.put(json, it) }
 }
 
 /** Serialise a list of LatLng back to JSON. */
@@ -197,7 +202,12 @@ fun computeZoneStats(
         routes.getOrPut(primaryFrom to primaryTo) { mutableListOf() }.add(ride)
     }
 
-    val allNames = (pickups.keys + dropoffs.keys).toSet()
+    val waitZoneNames = waitSessions
+        .mapNotNull { session ->
+            zones.firstOrNull { it.id == session.zoneId }?.let { zoneDisplayName(it, zones) }
+        }
+        .toSet()
+    val allNames = (pickups.keys + dropoffs.keys + waitZoneNames).toSet()
     val zoneStats = allNames.map { name ->
         val pr = pickups[name]  ?: emptyList()
         val dr = dropoffs[name] ?: emptyList()

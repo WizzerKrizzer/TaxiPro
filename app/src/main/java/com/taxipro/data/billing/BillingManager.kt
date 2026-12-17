@@ -154,7 +154,7 @@ class BillingManager(private val context: Context) : PurchasesUpdatedListener {
     }
 
     // ── Launch purchase ───────────────────────────────────────────────────────
-    fun launchPurchase(activity: Activity, plan: PlanType = PlanType.LIFETIME) {
+    fun launchPurchase(activity: Activity, plan: PlanType = PlanType.MONTHLY) {
         val details = when (plan) {
             PlanType.MONTHLY  -> _detailsMonthly.value
             PlanType.YEARLY   -> _detailsYearly.value
@@ -168,10 +168,9 @@ class BillingManager(private val context: Context) : PurchasesUpdatedListener {
         val paramsBuilder = BillingFlowParams.ProductDetailsParams.newBuilder()
             .setProductDetails(details)
 
-        // Subscriptions require an offerToken
-        details.subscriptionOfferDetails?.firstOrNull()?.offerToken?.let {
-            paramsBuilder.setOfferToken(it)
-        }
+        // Subscriptions require an offerToken. For monthly, prefer the Play Console
+        // offer that contains a free trial and 3-cycle intro pricing.
+        selectOffer(details, plan)?.offerToken?.let(paramsBuilder::setOfferToken)
 
         billingClient.launchBillingFlow(
             activity,
@@ -179,6 +178,40 @@ class BillingManager(private val context: Context) : PurchasesUpdatedListener {
                 .setProductDetailsParamsList(listOf(paramsBuilder.build()))
                 .build()
         )
+    }
+
+    private fun selectOffer(
+        details: ProductDetails,
+        plan: PlanType,
+    ): ProductDetails.SubscriptionOfferDetails? {
+        val offers = details.subscriptionOfferDetails.orEmpty()
+        if (offers.isEmpty()) return null
+
+        return when (plan) {
+            PlanType.MONTHLY -> offers.maxByOrNull { scoreMonthlyOffer(it) }
+            PlanType.YEARLY -> offers.firstOrNull { it.offerId == null } ?: offers.firstOrNull()
+            PlanType.LIFETIME -> null
+        }
+    }
+
+    private fun scoreMonthlyOffer(offer: ProductDetails.SubscriptionOfferDetails): Int {
+        val phases = offer.pricingPhases.pricingPhaseList
+        val tags = offer.offerTags.map { it.lowercase() }
+        val hasFreeTrial = phases.any { it.priceAmountMicros == 0L && it.billingPeriod == "P1W" }
+        val hasThreeMonthIntro = phases.any {
+            it.priceAmountMicros > 0L &&
+                it.billingPeriod == "P1M" &&
+                it.billingCycleCount == 3 &&
+                it.recurrenceMode == ProductDetails.RecurrenceMode.FINITE_RECURRING
+        }
+
+        return listOf(
+            if (hasFreeTrial) 100 else 0,
+            if (hasThreeMonthIntro) 80 else 0,
+            if (tags.any { it.contains("trial") }) 20 else 0,
+            if (tags.any { it.contains("intro") || it.contains("half") || it.contains("discount") }) 20 else 0,
+            if (offer.offerId != null) 10 else 0,
+        ).sum()
     }
 
     // ── PurchasesUpdatedListener ──────────────────────────────────────────────
@@ -189,7 +222,7 @@ class BillingManager(private val context: Context) : PurchasesUpdatedListener {
             BillingClient.BillingResponseCode.USER_CANCELED ->
                 _purchaseState.value = PurchaseUiState.Idle
             else ->
-                _purchaseState.value = PurchaseUiState.Error(result.debugMessage)
+                _purchaseState.value = PurchaseUiState.Error("Purchase could not be completed. Please try again.")
         }
     }
 

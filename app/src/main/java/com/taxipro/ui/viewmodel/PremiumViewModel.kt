@@ -24,7 +24,7 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
     // Back-compat (used in PremiumScreen for old single-product references)
     val productDetails  = billing.productDetails
 
-    fun purchase(activity: Activity, plan: PlanType = PlanType.LIFETIME) =
+    fun purchase(activity: Activity, plan: PlanType = PlanType.MONTHLY) =
         billing.launchPurchase(activity, plan)
 
     fun restore() = viewModelScope.launch { billing.restorePurchases() }

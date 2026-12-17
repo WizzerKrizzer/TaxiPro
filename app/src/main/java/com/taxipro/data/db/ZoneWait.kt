@@ -5,11 +5,17 @@ import androidx.room.Dao
 import androidx.room.Delete
 import androidx.room.Entity
 import androidx.room.Insert
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import kotlinx.coroutines.flow.Flow
 
-@Entity(tableName = "zone_wait_sessions")
+@Entity(
+    tableName = "zone_wait_sessions",
+    indices = [
+        Index(value = ["shiftId", "startTime"], name = "index_zone_wait_sessions_shiftId_startTime"),
+    ],
+)
 data class ZoneWaitSession(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val shiftId: Long = 0,

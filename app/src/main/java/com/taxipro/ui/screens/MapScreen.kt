@@ -1,41 +1,49 @@
 package com.taxipro.ui.screens
 
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import com.google.android.gms.maps.CameraUpdateFactory
-import com.google.android.gms.maps.model.*
-import com.google.maps.android.compose.*
-import com.taxipro.ui.viewmodel.TrackingViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.Priority
+import com.taxipro.ui.viewmodel.TrackingViewModel
 
 @Composable
 fun MapScreen(vm: TrackingViewModel) {
-    val tc      = LocalThemeColors.current
-    val state by vm.state.collectAsState()
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val tc = LocalThemeColors.current
+    val state by vm.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
 
-    // Текуща локация
     var myLat by remember { mutableStateOf(0.0) }
     var myLng by remember { mutableStateOf(0.0) }
+    var locationReady by remember { mutableStateOf(false) }
 
-    // Взимаме реалната локация
     DisposableEffect(Unit) {
-        val fusedClient = com.google.android.gms.location.LocationServices
-            .getFusedLocationProviderClient(context)
-        val request = com.google.android.gms.location.LocationRequest.Builder(
-            com.google.android.gms.location.Priority.PRIORITY_HIGH_ACCURACY, 3000L
-        ).setMinUpdateDistanceMeters(5f).build()
-
+        val fusedClient = LocationServices.getFusedLocationProviderClient(context)
+        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 3000L)
+            .setMinUpdateDistanceMeters(5f)
+            .build()
         val callback = object : com.google.android.gms.location.LocationCallback() {
-            override fun onLocationResult(
-                result: com.google.android.gms.location.LocationResult
-            ) {
+            override fun onLocationResult(result: com.google.android.gms.location.LocationResult) {
                 result.lastLocation?.let {
                     myLat = it.latitude
                     myLng = it.longitude
@@ -43,10 +51,8 @@ fun MapScreen(vm: TrackingViewModel) {
             }
         }
         try {
-            fusedClient.requestLocationUpdates(
-                request, callback, android.os.Looper.getMainLooper()
-            )
-        } catch (e: SecurityException) {
+            fusedClient.requestLocationUpdates(request, callback, android.os.Looper.getMainLooper())
+        } catch (_: SecurityException) {
         }
         onDispose { fusedClient.removeLocationUpdates(callback) }
     }
@@ -54,106 +60,47 @@ fun MapScreen(vm: TrackingViewModel) {
     val displayLat = if (state.currentLat != 0.0) state.currentLat else myLat
     val displayLng = if (state.currentLng != 0.0) state.currentLng else myLng
 
-    // НОВО:
-    var locationReady by remember { mutableStateOf(false) }
-
-    val cameraState = rememberCameraPositionState {
-        position = CameraPosition.fromLatLngZoom(LatLng(0.0, 0.0), 17f)
-    }
-
     LaunchedEffect(displayLat, displayLng) {
-        if (displayLat != 0.0 && displayLng != 0.0) {
-            if (!locationReady) {
-                locationReady = true
-                cameraState.animate(
-                    CameraUpdateFactory.newLatLngZoom(LatLng(displayLat, displayLng), 17f)
-                )
-            } else {
-                cameraState.animate(
-                    CameraUpdateFactory.newLatLng(LatLng(displayLat, displayLng))
-                )
-            }
-        }
+        if (displayLat != 0.0 && displayLng != 0.0) locationReady = true
     }
 
-// 1. Използваме Box като контейнер, за да можем да застъпваме елементи
     Box(modifier = Modifier.fillMaxSize()) {
-
-        // 2. Картата е първият слой (най-отдолу)
-        GoogleMap(
+        MapLibreRouteMap(
             modifier = Modifier.fillMaxSize(),
-            cameraPositionState = cameraState,
-            properties = MapProperties(
-                isMyLocationEnabled = false,
-                mapType = MapType.NORMAL,
-            ),
-            uiSettings = MapUiSettings(
-                zoomControlsEnabled = true,
-                myLocationButtonEnabled = false,
-                compassEnabled = true,
-            )
-        ) {
-            // Тук си остават твоите маркери и линии (Polyline, Marker и т.н.)
-            if (displayLat != 0.0 && displayLng != 0.0) {
-                key(displayLat, displayLng) {
-                    Marker(
-                        state = rememberMarkerState(position = LatLng(displayLat, displayLng)),
-                        icon = createDotMarker(),
-                        anchor = Offset(0.5f, 0.5f),
-                        zIndex = 10f,
-                        flat = true
-                    )
-                }
-            }
+            routes = listOf(state.routePoints).filter { it.size >= 2 },
+            routeColors = listOf(Color(0xFF2196F3)),
+            markers = if (displayLat != 0.0 && displayLng != 0.0) {
+                listOf(MapLibreMarkerPoint(displayLat, displayLng, Color.Red))
+            } else {
+                emptyList()
+            },
+            fallbackCenter = if (displayLat != 0.0 && displayLng != 0.0) {
+                displayLat to displayLng
+            } else {
+                42.698 to 23.322
+            },
+            fallbackZoom = 17.0,
+        )
 
-            if (state.routePoints.size >= 2) {
-                Polyline(
-                    points    = state.routePoints.map { (lat, lng) -> LatLng(lat, lng) },
-                    color     = Color(0xFF2196F3),   // Material Blue
-                    width     = 14f,
-                    zIndex    = 5f,
-                    geodesic  = true,
-                )
-            }
-        }
-
-        // 3. СЛОЯ ЗА ЗАРЕЖДАНЕ (Най-отгоре)
-        // Ако локацията още не е готова, рисуваме този Box върху картата
         if (!locationReady) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(tc.background), // Тъмен фон
-                contentAlignment = androidx.compose.ui.Alignment.Center
+                    .background(tc.background),
+                contentAlignment = Alignment.Center,
             ) {
-                androidx.compose.foundation.layout.Column(
-                    horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
-                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    // Въртящото се кръгче
-                    androidx.compose.material3.CircularProgressIndicator(color = tc.accent)
-                    androidx.compose.material3.Text(
+                    CircularProgressIndicator(color = tc.accent)
+                    Text(
                         text = "Getting your location...",
                         color = tc.muted,
-                        fontSize = 14.sp
+                        fontSize = 14.sp,
                     )
                 }
             }
         }
     }
-} // Край на MapScreen
-
-@Composable
-fun createDotMarker(): BitmapDescriptor {
-    val size   = 32  // пиксели — винаги еднакво
-    val bitmap = android.graphics.Bitmap.createBitmap(size, size,
-        android.graphics.Bitmap.Config.ARGB_8888)
-    val canvas = android.graphics.Canvas(bitmap)
-    val paint  = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-
-    // Черна точка
-    paint.color = android.graphics.Color.RED
-    canvas.drawCircle(size / 2f, size / 2f, size / 2f - 4f, paint)
-
-    return BitmapDescriptorFactory.fromBitmap(bitmap)
 }

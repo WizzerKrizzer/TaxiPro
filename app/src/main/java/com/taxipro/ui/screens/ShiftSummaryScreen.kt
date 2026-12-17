@@ -40,11 +40,11 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.*
 
-private fun formatDurationForSummary(totalMs: Long): String {
+private fun formatDurationForSummary(totalMs: Long, hoursAbbr: String, minAbbr: String): String {
     val totalMinutes = (totalMs / 60_000L).coerceAtLeast(0L)
     val hours = totalMinutes / 60
     val minutes = totalMinutes % 60
-    return if (hours > 0) "${hours}ч ${minutes}м" else "${minutes}м"
+    return if (hours > 0) "${hours}$hoursAbbr ${minutes}$minAbbr" else "${minutes}$minAbbr"
 }
 
 private fun pauseDurationInsideShift(
@@ -307,9 +307,9 @@ fun ShiftSummaryContent(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 SummaryCard(
                     Icons.Default.Schedule,
-                    "Най-дълго чакане",
+                    st.facts.factLongestWait,
                     wait.zoneName,
-                    "${formatDurationForSummary(wait.durationMs)} • ${sdf.format(Date(wait.startTime))} - ${sdf.format(Date(wait.endTime))}",
+                    "${formatDurationForSummary(wait.durationMs, st.hoursAbbr, st.minAbbr)} • ${sdf.format(Date(wait.startTime))} - ${sdf.format(Date(wait.endTime))}",
                     Color(0xFF26A69A),
                     Modifier.fillMaxWidth()
                 )

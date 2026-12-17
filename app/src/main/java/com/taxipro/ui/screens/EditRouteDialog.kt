@@ -1,6 +1,5 @@
 package com.taxipro.ui.screens
 
-import android.content.pm.PackageManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -24,18 +23,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.google.android.gms.maps.CameraUpdateFactory
-import com.google.android.gms.maps.model.CameraPosition
-import com.google.android.gms.maps.model.LatLng
-import com.google.android.gms.maps.model.LatLngBounds
-import com.google.maps.android.compose.*
+import org.maplibre.android.geometry.LatLng
+import com.taxipro.BuildConfig
 import com.taxipro.data.db.Ride
 import com.taxipro.data.db.Tariff
 import com.taxipro.data.db.formatDistance
 import com.taxipro.data.db.formatPrice
-import com.taxipro.data.network.DirectionsApi
-import com.taxipro.data.network.GoogleMapsRequestCache
-import com.taxipro.data.network.decodePolyline
+import com.taxipro.data.network.GeoapifyApi
+import com.taxipro.data.network.GeoapifyRequestCache
+import com.taxipro.data.network.geoapifyWaypoints
+import com.taxipro.data.network.resolveGeoapifyRoutePoint
+import com.taxipro.data.network.routeLatLngPairs
+import com.taxipro.data.network.routePointsJson
 import com.taxipro.ui.theme.LocalSettings
 import com.taxipro.ui.theme.LocalStrings
 import com.taxipro.ui.viewmodel.RideViewModel
@@ -93,33 +92,11 @@ fun EditRouteDialog(
         )
     }
 
-    // Camera
-    val cameraState = rememberCameraPositionState {
-        val lat = if (ride.fromLat != 0.0) ride.fromLat else 42.1500
-        val lng = if (ride.fromLng != 0.0) ride.fromLng else 24.7500
-        position = CameraPosition.fromLatLngZoom(LatLng(lat, lng), 13f)
-    }
-
     // Parse and show existing route when dialog opens
     val existingPoints = remember(ride.id) { parseRoutePoints(ride.routePointsJson) }
-    LaunchedEffect(Unit) {
-        if (existingPoints.size >= 2) {
-            val b = LatLngBounds.Builder()
-                .also { b -> existingPoints.forEach { b.include(it) } }.build()
-            cameraState.animate(CameraUpdateFactory.newLatLngBounds(b, 60))
-        }
-    }
 
-    val apiKey = remember {
-        try {
-            val ai = context.packageManager.getApplicationInfo(
-                context.packageName, PackageManager.GET_META_DATA
-            )
-            ai.metaData?.getString("com.google.android.geo.API_KEY") ?: ""
-        } catch (_: Exception) { "" }
-    }
-
-    val api = remember { DirectionsApi.create() }
+    val apiKey = BuildConfig.GEOAPIFY_API_KEY
+    val api = remember { GeoapifyApi.create() }
 
     // Use tariff value only when explicitly > 0; fall back to global settings otherwise.
     // The plain `?:` operator only triggers on null, not on 0.0, so a tariff field left at
@@ -146,60 +123,64 @@ fun EditRouteDialog(
         isLoading = true; errorMsg = null; calculatedRoutes = emptyList(); selectedRouteIndex = 0
         scope.launch {
             try {
-                val resp = GoogleMapsRequestCache.cachedDirections(
-                    context = context,
-                    api = api,
-                    origin = origin,
-                    destination = destination,
-                    alternatives = isPremium,
-                    apiKey = apiKey,
-                    language = apiLangForSettings(settings),
-                    departureTime = null,
-                    trafficModel = null,
-                )
-                if (resp.status != "OK" || resp.routes.isEmpty()) {
-                    errorMsg = st.calc.noRouteFound
+                if (apiKey.isBlank()) {
+                    errorMsg = "Geoapify API key is missing"
+                    return@launch
+                }
+                val apiLang = apiLangForSettings(settings)
+                val start = resolveGeoapifyRoutePoint(context, api, origin, apiKey, apiLang)
+                val end = resolveGeoapifyRoutePoint(context, api, destination, apiKey, apiLang)
+                if (start == null || end == null) {
+                    errorMsg = st.calc.addressNotFound
                 } else {
-                    calculatedRoutes = resp.routes.take(if (isPremium) 3 else 1).map { route ->
-                        val leg      = route.legs.first()
-                        val distKm   = leg.distance.value / 1000.0
-                        val durMin   = (leg.duration_in_traffic?.value ?: leg.duration.value) / 60.0
-                        val waitMin  = ((durMin - distKm / 40.0 * 60.0)).coerceAtLeast(0.0)
-                        val rawPts   = route.overview_polyline?.points?.let { decodePolyline(it) } ?: emptyList()
-                        val latLngs  = rawPts.map { (lat, lng) -> LatLng(lat, lng) }
-                        val json     = rawPts.joinToString(",", "[", "]") { (lat, lng) -> "[$lat,$lng]" }
-                        val distCost = distKm * activePricePerKm()
-                        val waitCost = waitMin * activePricePerMin()
-                        val startFee = activeStartFee()
-                        EditRouteResult(
-                            summary          = route.summary.ifBlank {
-                                leg.start_address.take(22) + " -> " + leg.end_address.take(22)
-                            },
-                            distanceKm       = distKm,
-                            durationMin      = durMin,
-                            estimatedWaitMin = waitMin,
-                            fare             = startFee + distCost + waitCost,
-                            distanceCost     = distCost,
-                            waitCost         = waitCost,
-                            startFeeCost     = startFee,
-                            fromAddress      = leg.start_address,
-                            toAddress        = leg.end_address,
-                            fromLat          = leg.start_location.lat,
-                            fromLng          = leg.start_location.lng,
-                            toLat            = leg.end_location.lat,
-                            toLng            = leg.end_location.lng,
-                            routePointsJson  = json,
-                            decodedPoints    = latLngs,
-                        )
+                    val routeTypes = if (isPremium) listOf("balanced", "short", "less_maneuvers") else listOf("balanced")
+                    val fetchedRoutes = routeTypes.flatMap { routeType ->
+                        GeoapifyRequestCache.cachedRoute(
+                            context = context,
+                            api = api,
+                            waypoints = geoapifyWaypoints(listOf(start, end)),
+                            apiKey = apiKey,
+                            language = apiLang,
+                            type = routeType,
+                        ).features
+                    }
+                    if (fetchedRoutes.isEmpty()) {
+                        errorMsg = st.calc.noRouteFound
+                    } else {
+                        calculatedRoutes = fetchedRoutes
+                            .distinctBy { route -> route.routeLatLngPairs().take(10) }
+                            .take(if (isPremium) 3 else 1)
+                            .map { route ->
+                                val distKm   = route.properties.distance / 1000.0
+                                val durMin   = route.properties.time / 60.0
+                                val waitMin  = ((durMin - distKm / 40.0 * 60.0)).coerceAtLeast(0.0)
+                                val rawPts   = route.routeLatLngPairs()
+                                val latLngs  = rawPts.map { (lat, lng) -> LatLng(lat, lng) }
+                                val json     = routePointsJson(rawPts)
+                                val distCost = distKm * activePricePerKm()
+                                val waitCost = waitMin * activePricePerMin()
+                                val startFee = activeStartFee()
+                                EditRouteResult(
+                                    summary          = start.label.take(22) + " -> " + end.label.take(22),
+                                    distanceKm       = distKm,
+                                    durationMin      = durMin,
+                                    estimatedWaitMin = waitMin,
+                                    fare             = startFee + distCost + waitCost,
+                                    distanceCost     = distCost,
+                                    waitCost         = waitCost,
+                                    startFeeCost     = startFee,
+                                    fromAddress      = start.label,
+                                    toAddress        = end.label,
+                                    fromLat          = start.lat,
+                                    fromLng          = start.lng,
+                                    toLat            = end.lat,
+                                    toLng            = end.lng,
+                                    routePointsJson  = json,
+                                    decodedPoints    = latLngs,
+                                )
+                            }
                     }
 
-                    calculatedRoutes.firstOrNull()?.decodedPoints?.let { latLngs ->
-                        if (latLngs.size >= 2) {
-                        val b = LatLngBounds.Builder()
-                            .also { b -> latLngs.forEach { b.include(it) } }.build()
-                        cameraState.animate(CameraUpdateFactory.newLatLngBounds(b, 80))
-                        }
-                    }
                 }
             } catch (e: Exception) {
                 errorMsg = "${st.calc.networkError} ${e.localizedMessage}"
@@ -478,67 +459,36 @@ fun EditRouteDialog(
 
             // ── Map + Apply button ───────────────────────────────
             Box(Modifier.weight(1f)) {
-                GoogleMap(
-                    modifier            = Modifier.fillMaxSize(),
-                    cameraPositionState = cameraState,
-                    uiSettings          = MapUiSettings(
-                        zoomControlsEnabled     = true,
-                        myLocationButtonEnabled = false,
-                        mapToolbarEnabled       = false,
-                    ),
-                ) {
-                    // Existing route (always shown as dim reference)
-                    if (existingPoints.size >= 2) {
-                        Polyline(
-                            points = existingPoints,
-                            color  = tc.muted.copy(
-                                alpha = if (calculatedRoutes.isEmpty()) 0.7f else 0.25f
-                            ),
-                            width  = 10f,
-                        )
-                        val startMarkerState = remember(existingPoints) { MarkerState(existingPoints.first()) }
-                        val endMarkerState = remember(existingPoints) { MarkerState(existingPoints.last()) }
-                        Marker(
-                            state = startMarkerState,
-                            title = st.calc.fromPointLabel,
-                            icon  = createLabeledMarker(android.graphics.Color.parseColor("#9E9E9E"), "S"),
-                            zIndex = 1f,
-                        )
-                        Marker(
-                            state = endMarkerState,
-                            title = st.calc.toPointLabel,
-                            icon  = createLabeledMarker(android.graphics.Color.parseColor("#BDBDBD"), "E"),
-                            zIndex = 1f,
-                        )
-                    }
-
-                    // New calculated routes. Selected one is bright; alternatives stay lighter.
-                    calculatedRoutes.forEachIndexed { idx, r ->
-                        if (r.decodedPoints.size >= 2) {
-                            Polyline(
-                                points = r.decodedPoints,
-                                color  = if (idx == selectedRouteIndex) tc.accent else tc.accent.copy(alpha = 0.34f),
-                                width  = if (idx == selectedRouteIndex) 14f else 9f,
-                                zIndex = if (idx == selectedRouteIndex) 3f else 2f,
-                            )
-                            if (idx == selectedRouteIndex) {
-                                val calcStartMarkerState = remember(r) { MarkerState(r.decodedPoints.first()) }
-                                val calcEndMarkerState = remember(r) { MarkerState(r.decodedPoints.last()) }
-                                Marker(
-                                    state = calcStartMarkerState,
-                                    icon  = createLabeledMarker(android.graphics.Color.parseColor("#4CAF50"), "S"),
-                                    zIndex = 4f,
-                                )
-                                Marker(
-                                    state = calcEndMarkerState,
-                                    icon  = createLabeledMarker(android.graphics.Color.parseColor("#F44336"), "E"),
-                                    zIndex = 4f,
-                                )
-                            }
+                val mapRoutes = remember(existingPoints, calculatedRoutes) {
+                    buildList {
+                        if (existingPoints.size >= 2) add(existingPoints.map { it.latitude to it.longitude })
+                        calculatedRoutes.forEach { r ->
+                            if (r.decodedPoints.size >= 2) add(r.decodedPoints.map { it.latitude to it.longitude })
                         }
                     }
                 }
-
+                val mapRouteColors = remember(existingPoints, calculatedRoutes, selectedRouteIndex, tc.accent, tc.muted) {
+                    buildList {
+                        if (existingPoints.size >= 2) add(tc.muted.copy(alpha = if (calculatedRoutes.isEmpty()) 0.70f else 0.25f))
+                        calculatedRoutes.forEachIndexed { idx, _ ->
+                            add(if (idx == selectedRouteIndex) tc.accent else tc.accent.copy(alpha = 0.34f))
+                        }
+                    }
+                }
+                val selectedPoints = selectedRoute()?.decodedPoints?.takeIf { it.size >= 2 }
+                    ?: existingPoints.takeIf { it.size >= 2 }
+                MapLibreRouteMap(
+                    modifier = Modifier.fillMaxSize(),
+                    routes = mapRoutes,
+                    routeColors = mapRouteColors.ifEmpty { listOf(tc.accent) },
+                    markers = listOfNotNull(
+                        selectedPoints?.firstOrNull()?.let { MapLibreMarkerPoint(it.latitude, it.longitude, Color(0xFF4CAF50)) },
+                        selectedPoints?.lastOrNull()?.let { MapLibreMarkerPoint(it.latitude, it.longitude, Color(0xFFF44336)) },
+                    ),
+                    fallbackCenter = selectedPoints?.firstOrNull()?.let { it.latitude to it.longitude }
+                        ?: ((ride.fromLat.takeIf { it != 0.0 } ?: 42.15) to (ride.fromLng.takeIf { it != 0.0 } ?: 24.75)),
+                    fallbackZoom = 13.0,
+                )
                 // Apply Changes button — visible once a route has been calculated
                 if (selectedRoute() != null) {
                     Button(

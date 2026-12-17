@@ -1,7 +1,10 @@
 package com.taxipro.ui.screens
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -25,7 +28,7 @@ import java.util.*
 @Composable
 fun DashboardScreen(vm: RideViewModel) {
     val tc       = LocalThemeColors.current
-    val allRides by vm.allRides.collectAsState(initial = emptyList())
+    val allRides by vm.allRides.collectAsStateWithLifecycle(initialValue = emptyList())
     val st       = LocalStrings.current
     val settings = LocalSettings.current
 
@@ -55,62 +58,65 @@ fun DashboardScreen(vm: RideViewModel) {
     val sdf = SimpleDateFormat("dd MMMM yyyy", dateLocale)
     val today_str = sdf.format(Date())
 
-    Column(
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(tc.background)
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            .background(tc.background),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // ── Header ──
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors   = CardDefaults.cardColors(containerColor = tc.card),
-            shape    = RoundedCornerShape(16.dp)
-        ) {
-            Box(Modifier.padding(20.dp)) {
-                Column {
-                    Text(today_str.uppercase(), color = tc.muted, fontSize = 11.sp, letterSpacing = 1.sp)
-                    Spacer(Modifier.height(6.dp))
-                    Text(st.goodDay, color = tc.textPrimary,
-                        fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(16.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                        DashStat(settings.formatPrice(todayRevenue), st.todayLabel, tc.accent)
-                        VertDivider()
-                        DashStat("${todayRides.size}", st.ridesLabel, tc.green)
-                        VertDivider()
-                        DashStat("%.1f".format(todayKm), settings.distanceUnit.shortLabel, tc.blue)
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors   = CardDefaults.cardColors(containerColor = tc.card),
+                shape    = RoundedCornerShape(16.dp)
+            ) {
+                Box(Modifier.padding(20.dp)) {
+                    Column {
+                        Text(today_str.uppercase(), color = tc.muted, fontSize = 11.sp, letterSpacing = 1.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Text(st.goodDay, color = tc.textPrimary,
+                            fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(16.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                            DashStat(settings.formatPrice(todayRevenue), st.todayLabel, tc.accent)
+                            VertDivider()
+                            DashStat("${todayRides.size}", st.ridesLabel, tc.green)
+                            VertDivider()
+                            DashStat("%.1f".format(todayKm), settings.distanceUnit.shortLabel, tc.blue)
+                        }
                     }
                 }
             }
         }
 
-        // ── 4 карти ──
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            DashCard(st.monthlyRevenue, settings.formatPrice(monthRevenue),
-                "${monthRides.size} ${st.ridesLabel}", tc.accent, Icons.Default.TrendingUp, Modifier.weight(1f))
-            DashCard(st.avgRide, settings.formatPrice(avgPerRide),
-                st.perRide, tc.green, Icons.Default.ShowChart, Modifier.weight(1f))
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                DashCard(st.monthlyRevenue, settings.formatPrice(monthRevenue),
+                    "${monthRides.size} ${st.ridesLabel}", tc.accent, Icons.Default.TrendingUp, Modifier.weight(1f))
+                DashCard(st.avgRide, settings.formatPrice(avgPerRide),
+                    st.perRide, tc.green, Icons.Default.ShowChart, Modifier.weight(1f))
+            }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            DashCard(st.tipsToday, settings.formatPrice(todayTip),
-                st.received, tc.purple, Icons.Default.Favorite, Modifier.weight(1f))
-            DashCard(st.netProfit, settings.formatPrice(todayNetProfit),
-                st.afterCosts, tc.blue, Icons.Default.AccountBalance, Modifier.weight(1f))
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                DashCard(st.tipsToday, settings.formatPrice(todayTip),
+                    st.received, tc.purple, Icons.Default.Favorite, Modifier.weight(1f))
+                DashCard(st.netProfit, settings.formatPrice(todayNetProfit),
+                    st.afterCosts, tc.blue, Icons.Default.AccountBalance, Modifier.weight(1f))
+            }
         }
 
-        // ── Последни курсове ──
         if (allRides.isNotEmpty()) {
-            Text(st.recentRides, color = tc.muted, fontSize = 11.sp,
-                letterSpacing = 1.sp, fontWeight = FontWeight.Bold)
-
-            allRides.take(5).forEach { ride ->
+            item {
+                Text(st.recentRides, color = tc.muted, fontSize = 11.sp,
+                    letterSpacing = 1.sp, fontWeight = FontWeight.Bold)
+            }
+            items(items = allRides.take(5), key = { it.id }) { ride ->
                 RecentRideCard(ride)
             }
         } else {
-            EmptyState(st.noRidesYet)
+            item { EmptyState(st.noRidesYet) }
         }
     }
 }

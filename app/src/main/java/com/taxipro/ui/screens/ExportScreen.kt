@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -172,7 +173,7 @@ fun ExportScreen() {
         AlertDialog(
             onDismissRequest = { vm.resetState() },
             containerColor = tc.card,
-            title = { Text("Error", color = tc.red, fontWeight = FontWeight.Bold) },
+            title = { Text(st.export.restoreFailed, color = tc.red, fontWeight = FontWeight.Bold) },
             text  = { Text(msg, color = tc.textPrimary) },
             confirmButton = {
                 TextButton(onClick = { vm.resetState() }) {
@@ -183,74 +184,79 @@ fun ExportScreen() {
     }
 
     // ── Body ──────────────────────────────────────────────────────
-    Column(
-        Modifier
+    LazyColumn(
+        modifier = Modifier
             .fillMaxSize()
-            .background(tc.background)
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            .background(tc.background),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Spacer(Modifier.height(4.dp))
-        Text(
-            st.export.screenTitle,
-            color = tc.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold
-        )
-        Text(st.export.screenSub, color = tc.muted, fontSize = 13.sp)
+        item { Spacer(Modifier.height(4.dp)) }
+        item {
+            Text(
+                st.export.screenTitle,
+                color = tc.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold
+            )
+        }
+        item { Text(st.export.screenSub, color = tc.muted, fontSize = 13.sp) }
 
         val isWorking = state is ExportState.Working
 
-        // ── PDF card ──────────────────────────────────────────────
-        ExportCard(
-            icon       = Icons.Default.PictureAsPdf,
-            color      = Color(0xFFE53935),
-            title      = st.export.pdfCardTitle,
-            subtitle   = st.export.pdfCardSub,
-            buttonText = if (isWorking) st.export.pdfGenerating else st.export.pdfBtn,
-            enabled    = !isWorking,
-            onClick    = { vm.exportPdf(settings) }
-        )
+        item {
+            ExportCard(
+                icon       = Icons.Default.PictureAsPdf,
+                color      = Color(0xFFE53935),
+                title      = st.export.pdfCardTitle,
+                subtitle   = st.export.pdfCardSub,
+                buttonText = if (isWorking) st.export.pdfGenerating else st.export.pdfBtn,
+                enabled    = !isWorking,
+                onClick    = { vm.exportPdf(settings) }
+            )
+        }
 
-        // ── Backup card ───────────────────────────────────────────
-        ExportCard(
-            icon       = Icons.Default.Backup,
-            color      = Color(0xFF1E88E5),
-            title      = st.export.backupCardTitle,
-            subtitle   = st.export.backupCardSub,
-            buttonText = if (isWorking) st.export.pdfGenerating else st.export.backupBtn,
-            enabled    = !isWorking,
-            onClick    = { vm.createBackup() }
-        )
+        item {
+            ExportCard(
+                icon       = Icons.Default.Backup,
+                color      = Color(0xFF1E88E5),
+                title      = st.export.backupCardTitle,
+                subtitle   = st.export.backupCardSub,
+                buttonText = if (isWorking) st.export.pdfGenerating else st.export.backupBtn,
+                enabled    = !isWorking,
+                onClick    = { vm.createBackup() }
+            )
+        }
 
-        // ── Restore card ──────────────────────────────────────────
-        ExportCard(
-            icon       = Icons.Default.Restore,
-            color      = Color(0xFF43A047),
-            title      = st.export.restoreCardTitle,
-            subtitle   = st.export.restoreCardSub,
-            buttonText = if (isWorking) st.export.pdfGenerating else st.export.restoreBtn,
-            enabled    = !isWorking,
-            onClick    = { filePickerConfirm.launch(arrayOf("*/*")) }
-        )
+        item {
+            ExportCard(
+                icon       = Icons.Default.Restore,
+                color      = Color(0xFF43A047),
+                title      = st.export.restoreCardTitle,
+                subtitle   = st.export.restoreCardSub,
+                buttonText = if (isWorking) st.export.pdfGenerating else st.export.restoreBtn,
+                enabled    = !isWorking,
+                onClick    = { filePickerConfirm.launch(arrayOf("*/*")) }
+            )
+        }
 
-        // ── Loading indicator ─────────────────────────────────────
         if (isWorking) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment     = Alignment.CenterVertically
-            ) {
-                CircularProgressIndicator(
-                    color    = tc.accent,
-                    modifier = Modifier.size(20.dp),
-                    strokeWidth = 2.dp
-                )
-                Spacer(Modifier.width(10.dp))
-                Text(st.export.pdfGenerating, color = tc.muted, fontSize = 13.sp)
+            item {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment     = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(
+                        color    = tc.accent,
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(st.export.pdfGenerating, color = tc.muted, fontSize = 13.sp)
+                }
             }
         }
 
-        Spacer(Modifier.height(60.dp))
+        item { Spacer(Modifier.height(60.dp)) }
     }
 }
 

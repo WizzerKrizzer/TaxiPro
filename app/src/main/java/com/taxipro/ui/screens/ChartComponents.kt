@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.*
@@ -71,11 +72,14 @@ fun ShiftEarningsChart(
     isShiftActive         : Boolean     = isRideActive,
     expectedDurationHours : Double      = 8.0,    // for X-axis interval selection
     useActualShiftScale   : Boolean     = false,
+    compact               : Boolean     = false,
 ) {
     val tc       = LocalThemeColors.current
     val st       = LocalStrings.current
     val settings = LocalSettings.current
     val density  = LocalDensity.current
+    val cardPadding = if (compact) 12.dp else 16.dp
+    val chartCanvasHeight = if (compact) 108.dp else 158.dp
 
     val sortedRides = remember(rides) {
         rides.filter { it.endTime > shiftStartMs }.sortedBy { it.endTime }
@@ -88,8 +92,6 @@ fun ShiftEarningsChart(
     var chartWidth by remember { mutableFloatStateOf(1f) }
     var chartHeight by remember { mutableFloatStateOf(1f) }
     var canvasWidth by remember { mutableFloatStateOf(1f) }
-    var probeTouchX by remember { mutableFloatStateOf(0f) }
-    var probeChartX by remember { mutableFloatStateOf(0f) }
     var probeTimeMs by remember { mutableLongStateOf(shiftStartMs) }
     var probeEarnings by remember { mutableDoubleStateOf(0.0) }
     var probeActive by remember { mutableStateOf(false) }
@@ -132,9 +134,9 @@ fun ShiftEarningsChart(
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors   = CardDefaults.cardColors(containerColor = tc.card),
-        shape    = RoundedCornerShape(14.dp),
+        shape    = RoundedCornerShape(if (compact) 10.dp else 14.dp),
     ) {
-        Column(Modifier.padding(16.dp)) {
+        Column(Modifier.padding(cardPadding)) {
 
             // ── Header ─────────────────────────────────────────
             Row(
@@ -145,37 +147,37 @@ fun ShiftEarningsChart(
                 Column {
                     Text(
                         "EARNED THIS SHIFT",
-                        color         = tc.muted, fontSize = 11.sp,
+                        color         = tc.muted, fontSize = if (compact) 9.sp else 11.sp,
                         letterSpacing = 1.sp, fontWeight = FontWeight.Bold,
                     )
                     Text(
                         "${timeFmt.format(Date(shiftStartMs))} – ${timeFmt.format(Date(shiftEndMs))}",
-                        color = tc.muted, fontSize = 10.sp,
+                        color = tc.muted, fontSize = if (compact) 9.sp else 10.sp,
                     )
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
                         settings.formatPrice(displayEarned),
-                        color      = accentColor, fontSize = 26.sp,
+                        color      = accentColor, fontSize = if (compact) 20.sp else 26.sp,
                         fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace,
                     )
                     if (isRideActive && currentPrice > 0.0) {
                         Text(
                             "+${settings.formatPrice(currentPrice)} live",
                             color    = accentColor.copy(alpha = 0.6f),
-                            fontSize = 10.sp,
+                            fontSize = if (compact) 9.sp else 10.sp,
                         )
                     }
                 }
             }
 
             if (sortedRides.isEmpty() && !isRideActive) {
-                Spacer(Modifier.height(12.dp))
-                Text("No completed rides yet", color = tc.muted, fontSize = 12.sp)
+                Spacer(Modifier.height(if (compact) 6.dp else 12.dp))
+                    Text(st.noData, color = tc.muted, fontSize = 12.sp)
                 return@Column
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
 
             // ── Canvas chart ────────────────────────────────────
             val fillColor      = accentColor.copy(alpha = 0.12f)
@@ -220,11 +222,12 @@ fun ShiftEarningsChart(
                 val clampedChartX = touchX.coerceIn(chartPadL, chartPadL + chartWidth)
                 val progress = ((clampedChartX - chartPadL) / chartWidth).coerceIn(0f, 1f)
                 val targetMs = shiftStartMs + (timeRangeMs * progress).toLong()
-                probeTouchX = touchX.coerceIn(0f, canvasWidth)
-                probeChartX = clampedChartX
                 probeTimeMs = targetMs
                 probeEarnings = earningsAtTime(targetMs)
                 probeActive = true
+            }
+            val updateProbeAtState = rememberUpdatedState<(Float) -> Unit> { touchX ->
+                updateProbeAt(touchX)
             }
 
             val activeWaitSession = remember(waitSessions, probeTimeMs) {
@@ -241,21 +244,21 @@ fun ShiftEarningsChart(
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(158.dp)
-                        .pointerInput(sortedRides, shiftStartMs, shiftEndMs, currentPrice, isRideActive, currentRideStartMs, xScale, scale) {
+                        .height(chartCanvasHeight)
+                        .pointerInput(Unit) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
-                                updateProbeAt(down.position.x)
+                                updateProbeAtState.value(down.position.x)
                                 down.consume()
 
                                 val pointerId = down.id
                                 while (true) {
-                                    val event = awaitPointerEvent()
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
                                     val change = event.changes.firstOrNull { it.id == pointerId }
                                         ?: event.changes.firstOrNull { it.pressed }
                                         ?: break
                                     if (!change.pressed) break
-                                    updateProbeAt(change.position.x)
+                                    updateProbeAtState.value(change.position.x)
                                     change.consume()
                                 }
                             }
@@ -475,11 +478,14 @@ fun ShiftEarningsChart(
                     lastLabelEndX = centeredX + measured.size.width
                 }
                 if (probeActive) {
+                    val probeProgress = ((probeTimeMs - shiftStartMs).toFloat() / timeRange)
+                        .coerceIn(0f, 1f)
+                    val activeProbeChartX = padL + probeProgress * chartW
                     val probeY = toY(probeEarnings)
                     drawLine(
                         color       = accentColor.copy(alpha = 0.30f),
-                        start       = Offset(probeChartX, padT),
-                        end         = Offset(probeChartX, baselineY),
+                        start       = Offset(activeProbeChartX, padT),
+                        end         = Offset(activeProbeChartX, baselineY),
                         strokeWidth = 1.4f,
                     )
                     drawLine(
@@ -488,16 +494,18 @@ fun ShiftEarningsChart(
                         end         = Offset(padL + chartW, probeY),
                         strokeWidth = 1.2f,
                     )
-                    drawCircle(accentColor, radius = 5f, center = Offset(probeChartX, probeY))
-                    drawCircle(Color.White.copy(alpha = 0.9f), radius = 2.4f, center = Offset(probeChartX, probeY))
+                    drawCircle(accentColor, radius = 5f, center = Offset(activeProbeChartX, probeY))
+                    drawCircle(Color.White.copy(alpha = 0.9f), radius = 2.4f, center = Offset(activeProbeChartX, probeY))
                 }
                 }
 
                 if (probeActive) {
+                    val tooltipCenterX = chartPadL +
+                        ((probeTimeMs - shiftStartMs).toFloat() / timeRangeMs.toFloat()).coerceIn(0f, 1f) * chartWidth
                     Box(
                         modifier = Modifier
                             .offset {
-                                val tooltipX = (probeTouchX - canvasWidth * 0.18f)
+                                val tooltipX = (tooltipCenterX - canvasWidth * 0.18f)
                                     .coerceIn(0f, (canvasWidth - canvasWidth * 0.36f).coerceAtLeast(0f))
                                 IntOffset(tooltipX.toInt(), 4.dp.roundToPx())
                             }
@@ -581,6 +589,7 @@ fun WeeklyRateChart(
     accentColor: Color,
 ) {
     val tc       = LocalThemeColors.current
+    val st       = LocalStrings.current
     val settings = LocalSettings.current
 
     // ── Compute weekly $/hr data ──────────────────────────────
@@ -639,17 +648,17 @@ fun WeeklyRateChart(
             ) {
                 Column {
                     Text(
-                        "ТЕНДЕНЦИЯ $/ЧАС",
+                        st.trendsTitle,
                         color = tc.muted, fontSize = 11.sp,
                         letterSpacing = 1.sp, fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        "Средна печалба на час за всяка работна седмица",
+                        st.revenuePerHour,
                         color = tc.muted, fontSize = 10.sp,
                     )
                 }
                 Text(
-                    settings.formatPrice(lastRate) + "/ч",
+                    settings.formatPrice(lastRate) + "/${st.hoursAbbr}",
                     color      = highlightColor, fontSize = 20.sp,
                     fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace,
                 )
@@ -666,13 +675,13 @@ fun WeeklyRateChart(
                 Canvas(Modifier.size(8.dp)) {
                     drawCircle(accentColor, radius = size.minDimension / 2)
                 }
-                Text("Минала седмица", color = tc.muted, fontSize = 10.sp)
+                Text(st.weekLabel, color = tc.muted, fontSize = 10.sp)
 
                 // Current week dot
                 Canvas(Modifier.size(10.dp)) {
                     drawCircle(highlightColor, radius = size.minDimension / 2)
                 }
-                Text("Тази седмица", color = highlightColor, fontSize = 10.sp,
+                Text(st.todayLabel, color = highlightColor, fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold)
             }
 
@@ -744,7 +753,7 @@ fun WeeklyRateChart(
                         modifier            = Modifier.weight(1f),
                     ) {
                         Text(
-                            settings.formatPrice(value) + "/ч",
+                            settings.formatPrice(value) + "/${st.hoursAbbr}",
                             color      = if (isLast) highlightColor else accentColor,
                             fontSize   = 8.sp,
                             fontWeight = if (isLast) FontWeight.Bold else FontWeight.Normal,

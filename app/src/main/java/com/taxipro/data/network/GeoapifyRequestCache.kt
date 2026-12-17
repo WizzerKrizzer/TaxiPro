@@ -5,86 +5,89 @@ import com.google.gson.Gson
 import java.security.MessageDigest
 import java.util.Locale
 
-object GoogleMapsRequestCache {
-    private const val PREFS = "google_maps_request_cache"
+object GeoapifyRequestCache {
+    private const val PREFS = "geoapify_request_cache"
     private const val AUTOCOMPLETE_TTL_MS = 7L * 24 * 60 * 60 * 1000
     private const val GEOCODE_TTL_MS = 30L * 24 * 60 * 60 * 1000
-    private const val DIRECTIONS_TTL_MS = 24L * 60 * 60 * 1000
-    private const val TRAFFIC_DIRECTIONS_TTL_MS = 15L * 60 * 1000
-    private const val DEPARTURE_BUCKET_SEC = 15L * 60
+    private const val ROUTE_TTL_MS = 15L * 60 * 1000
 
     private val gson = Gson()
 
     suspend fun cachedAutocomplete(
         context: Context,
-        api: DirectionsApi,
+        api: GeoapifyApi,
         input: String,
         apiKey: String,
         language: String,
-        location: String?,
-        radius: Int?,
-    ): AutocompleteResponse {
-        val normalizedInput = input.normalized()
-        val key = cacheKey("autocomplete", normalizedInput, language, location.orEmpty(), radius?.toString().orEmpty())
-        return get(context, key, AUTOCOMPLETE_TTL_MS, AutocompleteResponse::class.java)
+        bias: String?,
+        limit: Int = 5,
+    ): GeoapifyGeocodeResponse {
+        val key = cacheKey("autocomplete", input.normalized(), language, bias.orEmpty(), limit.toString())
+        return get(context, key, AUTOCOMPLETE_TTL_MS, GeoapifyGeocodeResponse::class.java)
             ?: api.autocomplete(
-                input = input.trim(),
+                text = input.trim(),
                 apiKey = apiKey,
                 language = language,
-                location = location,
-                radius = radius,
+                filter = "countrycode:bg",
+                bias = bias,
+                limit = limit,
             ).also { put(context, key, it) }
     }
 
-    suspend fun cachedDirections(
+    suspend fun cachedGeocode(
         context: Context,
-        api: DirectionsApi,
-        origin: String,
-        destination: String,
-        alternatives: Boolean,
+        api: GeoapifyApi,
+        text: String,
         apiKey: String,
         language: String,
-        departureTime: Long?,
-        trafficModel: String?,
-    ): DirectionsResponse {
-        val departureBucket = departureTime?.let { it / DEPARTURE_BUCKET_SEC }
-        val key = cacheKey(
-            "directions",
-            origin.normalized(),
-            destination.normalized(),
-            alternatives.toString(),
-            language,
-            departureBucket?.toString().orEmpty(),
-            trafficModel.orEmpty(),
-        )
-        val ttl = if (departureTime != null) TRAFFIC_DIRECTIONS_TTL_MS else DIRECTIONS_TTL_MS
-        return get(context, key, ttl, DirectionsResponse::class.java)
-            ?: api.getDirections(
-                origin = origin.trim(),
-                destination = destination.trim(),
-                alternatives = alternatives,
+        bias: String? = null,
+    ): GeoapifyGeocodeResponse {
+        val key = cacheKey("geocode", text.normalized(), language, bias.orEmpty())
+        return get(context, key, GEOCODE_TTL_MS, GeoapifyGeocodeResponse::class.java)
+            ?: api.geocode(
+                text = text.trim(),
                 apiKey = apiKey,
                 language = language,
-                departureTime = departureTime,
-                trafficModel = trafficModel,
+                filter = "countrycode:bg",
+                bias = bias,
+                limit = 1,
             ).also { put(context, key, it) }
     }
 
     suspend fun cachedReverseGeocode(
         context: Context,
-        api: DirectionsApi,
+        api: GeoapifyApi,
         lat: Double,
         lng: Double,
         apiKey: String,
         language: String,
-    ): GeocodingResponse {
-        val latLng = "%.5f,%.5f".format(Locale.US, lat, lng)
-        val key = cacheKey("reverse_geocode", latLng, language)
-        return get(context, key, GEOCODE_TTL_MS, GeocodingResponse::class.java)
+    ): GeoapifyGeocodeResponse {
+        val point = "%.5f,%.5f".format(Locale.US, lat, lng)
+        val key = cacheKey("reverse_geocode", point, language)
+        return get(context, key, GEOCODE_TTL_MS, GeoapifyGeocodeResponse::class.java)
             ?: api.reverseGeocode(
-                latLng = "$lat,$lng",
+                lat = lat,
+                lon = lng,
                 apiKey = apiKey,
                 language = language,
+            ).also { put(context, key, it) }
+    }
+
+    suspend fun cachedRoute(
+        context: Context,
+        api: GeoapifyApi,
+        waypoints: String,
+        apiKey: String,
+        language: String,
+        type: String = "balanced",
+    ): GeoapifyRouteResponse {
+        val key = cacheKey("route", waypoints, language, type)
+        return get(context, key, ROUTE_TTL_MS, GeoapifyRouteResponse::class.java)
+            ?: api.route(
+                waypoints = waypoints,
+                apiKey = apiKey,
+                language = language,
+                type = type,
             ).also { put(context, key, it) }
     }
 

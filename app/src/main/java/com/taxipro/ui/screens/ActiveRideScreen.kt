@@ -1,5 +1,6 @@
 package com.taxipro.ui.screens
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.animation.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -13,7 +14,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.*
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.horizontalScroll
 import com.taxipro.data.db.AppSettings
 import com.taxipro.data.db.DistanceUnit
@@ -39,9 +42,10 @@ import java.util.Calendar
 @Composable
 fun ActiveRideScreen(vm: TrackingViewModel, rideVm: RideViewModel) {
     val tc          = LocalThemeColors.current
-    val state       by vm.state.collectAsState()
+    val state       by vm.state.collectAsStateWithLifecycle()
     val settings    = LocalSettings.current
-    val activeShift by vm.activeShift.collectAsState()
+    val isBg        = settings.language == com.taxipro.data.db.AppLanguage.BG
+    val activeShift by vm.activeShift.collectAsStateWithLifecycle()
     val st          = LocalStrings.current
     var showStop by remember { mutableStateOf(false) }
     var showNoShiftDialog by remember { mutableStateOf(false) }
@@ -56,7 +60,7 @@ fun ActiveRideScreen(vm: TrackingViewModel, rideVm: RideViewModel) {
     val activity = androidx.compose.ui.platform.LocalContext.current.findActivity()
 
     // Тарифа
-    val tariffs        by vm.tariffs.collectAsState()
+    val tariffs        by vm.tariffs.collectAsStateWithLifecycle()
     var currentMinuteOfDay by remember { mutableIntStateOf(currentMinuteOfDay()) }
     var selectedTariff by remember { mutableStateOf<Tariff?>(null) }
 
@@ -68,9 +72,13 @@ fun ActiveRideScreen(vm: TrackingViewModel, rideVm: RideViewModel) {
     }
 
     // Статистики за Profit Preview
-    val allRides    by rideVm.allRides.collectAsState(initial = emptyList())
-    val allShifts   by rideVm.allShifts.collectAsState(initial = emptyList())
-    val allExpenses by vm.allExpenses.collectAsState()
+    val allRides    by rideVm.allRides.collectAsStateWithLifecycle(initialValue = emptyList())
+    val allShifts   by rideVm.allShifts.collectAsStateWithLifecycle(initialValue = emptyList())
+    val dataCache   by rideVm.dataCache.collectAsStateWithLifecycle()
+    val allExpenses by vm.allExpenses.collectAsStateWithLifecycle()
+    val activeShiftRides = remember(activeShift, dataCache) {
+        activeShift?.let { rideVm.cachedRidesForShift(it).filter { ride -> ride.endTime > 0 } }.orEmpty()
+    }
 
     // Авто-избор на тарифа при зареждане
     LaunchedEffect(tariffs, currentMinuteOfDay, state.isTracking) {
@@ -94,14 +102,16 @@ fun ActiveRideScreen(vm: TrackingViewModel, rideVm: RideViewModel) {
 
     // ── Финална цена с корекция ───────────────────────────────
     val finalPrice = state.currentPrice + state.fareAdjustment
+    val screenPadding = if (state.isTracking) 12.dp else 16.dp
+    val screenSpacing = if (state.isTracking) 9.dp else 12.dp
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(tc.background)
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(screenPadding),
+        verticalArrangement = Arrangement.spacedBy(screenSpacing)
     ) {
         // ── Смяна банер ──────────────────────────────────────
         ShiftBanner(
@@ -110,29 +120,23 @@ fun ActiveRideScreen(vm: TrackingViewModel, rideVm: RideViewModel) {
             shiftPausedMs = state.shiftPausedMs,
             shiftTotalKm  = state.shiftTotalKm,
             shiftClientKm = activeShift?.let { shift ->
-                val completedKm = allRides
-                    .filter { it.shiftId == shift.id && it.endTime > 0 }
-                    .sumOf { it.kilometers }
+                val completedKm = activeShiftRides.sumOf { it.kilometers }
                 completedKm + if (state.isTracking) state.totalKm else 0.0
             } ?: 0.0,
             shiftTotalEarned = activeShift?.let { shift ->
-                val completedEarned = allRides
-                    .filter { it.shiftId == shift.id && it.endTime > 0 }
-                    .sumOf { it.price + it.tip }
+                val completedEarned = activeShiftRides.sumOf { it.price + it.tip }
                 completedEarned + if (state.isTracking) finalPrice else 0.0
             } ?: 0.0,
             onStart  = { vm.startShift() },
             onEnd    = { showEndShiftDialog = true },
             onPause  = { vm.pauseShift() },
             onResume = { vm.resumeShift() },
+            compact   = state.isTracking,
         )
 
         // ── Shift earnings chart (shown when riding or rides exist) ──────
         activeShift?.let { shift ->
-            val shiftRides = remember(allRides, shift.id) {
-                allRides.filter { it.shiftId == shift.id && it.endTime > 0 }
-            }
-            val savedPauseSessions by rideVm.getShiftPausesByShift(shift.id).collectAsState(initial = emptyList())
+                        val savedPauseSessions by rideVm.getShiftPausesByShift(shift.id).collectAsStateWithLifecycle(initialValue = emptyList())
             val chartPauseSessions = remember(
                 savedPauseSessions,
                 state.isShiftPaused,
@@ -149,11 +153,11 @@ fun ActiveRideScreen(vm: TrackingViewModel, rideVm: RideViewModel) {
                     savedPauseSessions
                 }
             }
-            val chartScale   by rideVm.chartScale.collectAsState()
-            val avgShiftHours by rideVm.avgShiftHours.collectAsState()
-            if (shiftRides.isNotEmpty() || state.isTracking) {
+            val chartScale   by rideVm.chartScale.collectAsStateWithLifecycle()
+            val avgShiftHours by rideVm.avgShiftHours.collectAsStateWithLifecycle()
+            if (activeShiftRides.isNotEmpty() || state.isTracking) {
                 ShiftEarningsChart(
-                    rides                 = shiftRides,
+                    rides                 = activeShiftRides,
                     waitSessions          = emptyList(),
                     pauseSessions         = chartPauseSessions,
                     shiftStartMs          = shift.startTime,
@@ -165,6 +169,7 @@ fun ActiveRideScreen(vm: TrackingViewModel, rideVm: RideViewModel) {
                     isRideActive          = state.isTracking,
                     isShiftActive         = true,
                     expectedDurationHours = avgShiftHours,
+                    compact               = state.isTracking,
                 )
             }
         }
@@ -189,20 +194,21 @@ fun ActiveRideScreen(vm: TrackingViewModel, rideVm: RideViewModel) {
             BigPriceCard(settings.formatPrice(displayPrice), displayWaiting,
                 if (state.fareAdjustment != 0.0)
                     settings.formatPrice(state.fareAdjustment)
-                else null)
+                else null,
+                compact = true)
 
             // Скорост / Таймер + Престой
             Row(
                 Modifier.fillMaxWidth().height(IntrinsicSize.Max),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SpeedCard2(displaySpeed, settings, Modifier.weight(1f).fillMaxHeight())
-                RideDurationCard2(displayElapsed, Modifier.weight(1f).fillMaxHeight())
+                SpeedCard2(displaySpeed, settings, Modifier.weight(1f).fillMaxHeight(), compact = true)
+                RideDurationCard2(displayElapsed, Modifier.weight(1f).fillMaxHeight(), compact = true)
             }
 
             // КМ + Времетраене
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                StatMini2(st.distanceLabel, settings.formatDistance(displayKm), tc.accent, Modifier.weight(1f))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatMini2(st.distanceLabel, settings.formatDistance(displayKm), tc.accent, Modifier.weight(1f), compact = true)
             }
 
             // ── Диагностичен ред (активни тарифни ставки) ──────
@@ -229,9 +235,9 @@ fun ActiveRideScreen(vm: TrackingViewModel, rideVm: RideViewModel) {
                         tint = tc.red, modifier = Modifier.size(12.dp))
                 }
                 Text(
-                    "Ставка: $sym${"%.2f".format(state.activeStartFee)} старт  •  " +
+                    "${st.tariffLabel}: $sym${"%.2f".format(state.activeStartFee)} ${st.startFeeLabel}  •  " +
                     "$sym${"%.2f".format(pkm)}/$unit  •  " +
-                    "$sym${"%.2f".format(pmin)}/мин",
+                    "$sym${"%.2f".format(pmin)}/${st.minAbbr}",
                     color    = if (pkm == 0.0) tc.red else tc.muted,
                     fontSize = 10.sp,
                 )
@@ -242,7 +248,8 @@ fun ActiveRideScreen(vm: TrackingViewModel, rideVm: RideViewModel) {
                 currentAdjust = state.fareAdjustment,
                 symbol        = settings.currency.symbol,
                 onAdjust      = { amount -> vm.adjustFare(amount) },
-                onReset       = { vm.resetFareAdjustment() }
+                onReset       = { vm.resetFareAdjustment() },
+                compact       = true
             )
         }
 
@@ -490,8 +497,11 @@ fun ActiveRideScreen(vm: TrackingViewModel, rideVm: RideViewModel) {
     if (showRideLimitDialog) {
         CreditLimitDialog(
             feature = CreditFeature.Ride,
-            title = "Daily ride limit reached",
-            message = "The free plan includes ${creditsState.config.dailyFreeRides} rides per day. Use credits, watch an ad, or upgrade to Premium to start another ride.",
+            title = if (isBg) "Дневният лимит за курсове е достигнат" else "Daily ride limit reached",
+            message = if (isBg)
+                "Безплатният план включва ${creditsState.config.dailyFreeRides} курса на ден. Използвай кредити, гледай реклама или отключи Premium, за да започнеш още един курс."
+            else
+                "The free plan includes ${creditsState.config.dailyFreeRides} rides per day. Use credits, watch an ad, or upgrade to Premium to start another ride.",
             onUseCredits = {
                 adActions.consumeRide { allowed ->
                     if (allowed) {
@@ -620,15 +630,20 @@ fun FareAdjustCard(
     currentAdjust: Double,
     symbol: String,
     onAdjust: (Double) -> Unit,
-    onReset: () -> Unit
+    onReset: () -> Unit,
+    compact: Boolean = false
 ) {
     val tc = LocalThemeColors.current
     val st = LocalStrings.current
+    val isBg = LocalSettings.current.language == com.taxipro.data.db.AppLanguage.BG
+    var customText by remember { mutableStateOf("") }
+    var customSign by remember { mutableIntStateOf(1) }
+    val customValue = customText.replace(",", ".").toDoubleOrNull()?.coerceIn(0.0, 10.0) ?: 0.0
     Card(
         colors = CardDefaults.cardColors(containerColor = tc.card),
-        shape  = RoundedCornerShape(12.dp)
+        shape  = RoundedCornerShape(if (compact) 10.dp else 12.dp)
     ) {
-        Column(Modifier.padding(14.dp)) {
+        Column(Modifier.padding(if (compact) 10.dp else 14.dp)) {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -642,50 +657,133 @@ fun FareAdjustCard(
                     }
                 }
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(if (compact) 6.dp else 8.dp))
 
             // Показва текущата корекция
             if (currentAdjust != 0.0) {
                 Text(
                     "${if (currentAdjust > 0) "+" else ""}$symbol%.2f".format(currentAdjust),
                     color      = if (currentAdjust > 0) tc.green else tc.red,
-                    fontSize   = 18.sp,
+                    fontSize   = if (compact) 16.sp else 18.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(if (compact) 6.dp else 8.dp))
             }
 
             // Бутони за корекция
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(-1.0, -0.5, -0.1).forEach { amount ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 6.dp)) {
+                val decreaseAmounts = listOf(-1.0, -0.5, -0.1)
+                val increaseAmounts = listOf(0.1, 0.5, 1.0)
+                val adjustmentAmounts = if (compact) decreaseAmounts + increaseAmounts else decreaseAmounts
+                adjustmentAmounts.forEach { amount ->
+                    val amountColor = if (amount < 0.0) tc.red else tc.green
                     OutlinedButton(
                         onClick  = { onAdjust(amount) },
-                        modifier = Modifier.weight(1f),
-                        border   = BorderStroke(1.dp, tc.red),
-                        shape    = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(4.dp)
+                        modifier = Modifier.weight(1f).height(if (compact) 34.dp else 40.dp),
+                        border   = BorderStroke(1.dp, amountColor),
+                        shape    = RoundedCornerShape(if (compact) 7.dp else 8.dp),
+                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp)
                     ) {
-                        Text("$symbol%.2f".format(amount), color = tc.red,
-                            fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-                listOf(0.1, 0.5, 1.0).forEach { amount ->
-                    OutlinedButton(
-                        onClick  = { onAdjust(amount) },
-                        modifier = Modifier.weight(1f),
-                        border   = BorderStroke(1.dp, tc.green),
-                        shape    = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(4.dp)
-                    ) {
-                        Text("+$symbol%.2f".format(amount), color = tc.green,
-                            fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("${if (amount > 0.0) "+" else ""}$symbol%.1f".format(amount), color = amountColor,
+                            fontSize = if (compact) 12.sp else 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
-            Spacer(Modifier.height(4.dp))
+
+            Spacer(Modifier.height(if (compact) 6.dp else 8.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .background(tc.surface.copy(alpha = 0.55f), RoundedCornerShape(9.dp))
+                        .padding(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    IconButton(onClick = { customSign = -1 }, modifier = Modifier.size(if (compact) 32.dp else 34.dp)) {
+                        Icon(
+                            Icons.Default.Remove,
+                            null,
+                            tint = if (customSign < 0) tc.red else tc.muted,
+                            modifier = Modifier.size(if (compact) 17.dp else 18.dp),
+                        )
+                    }
+                    IconButton(onClick = { customSign = 1 }, modifier = Modifier.size(if (compact) 32.dp else 34.dp)) {
+                        Icon(
+                            Icons.Default.Add,
+                            null,
+                            tint = if (customSign > 0) tc.green else tc.muted,
+                            modifier = Modifier.size(if (compact) 17.dp else 18.dp),
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = customText,
+                    onValueChange = { value ->
+                        customText = value
+                            .replace(",", ".")
+                            .filter { it.isDigit() || it == '.' }
+                            .let { filtered ->
+                                val dot = filtered.indexOf('.')
+                                if (dot < 0) filtered.take(5)
+                                else filtered.take(dot + 1) + filtered.drop(dot + 1).replace(".", "").take(2)
+                            }
+                    },
+                    label = { Text(if (isBg) "$symbol точно" else "$symbol custom", color = tc.muted, fontSize = 11.sp) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.weight(1f).height(if (compact) 52.dp else 56.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = tc.textPrimary,
+                        unfocusedTextColor = tc.textPrimary,
+                        cursorColor = tc.accent,
+                        focusedBorderColor = tc.accent,
+                        unfocusedBorderColor = tc.muted,
+                        focusedLabelColor = tc.accent,
+                        unfocusedLabelColor = tc.muted,
+                    ),
+                )
+                Button(
+                    onClick = {
+                        if (customValue > 0.0) {
+                            onAdjust(customValue * customSign)
+                            customText = ""
+                        }
+                    },
+                    enabled = customValue > 0.0,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (customSign > 0) tc.green else tc.red,
+                    ),
+                    shape = RoundedCornerShape(9.dp),
+                    contentPadding = PaddingValues(horizontal = if (compact) 12.dp else 12.dp, vertical = if (compact) 7.dp else 8.dp),
+                ) {
+                    Text(if (isBg) "Приложи" else "Apply", color = tc.background, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            if (!compact) {
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0.1, 0.5, 1.0).forEach { amount ->
+                        OutlinedButton(
+                            onClick  = { onAdjust(amount) },
+                            modifier = Modifier.weight(1f),
+                            border   = BorderStroke(1.dp, tc.green),
+                            shape    = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(4.dp)
+                        ) {
+                            Text("+$symbol%.2f".format(amount), color = tc.green,
+                                fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(if (compact) 4.dp else 4.dp))
             Text(st.fareAdjHint,
-                color = tc.muted, fontSize = 10.sp)
+                color = tc.muted, fontSize = if (compact) 10.sp else 10.sp)
         }
     }
 }
@@ -693,27 +791,27 @@ fun FareAdjustCard(
 // ── Helper Composables ──────────────────────────────────────────
 
 @Composable
-fun BigPriceCard(priceFormatted: String, isWaiting: Boolean, adjustFormatted: String? = null) {
+fun BigPriceCard(priceFormatted: String, isWaiting: Boolean, adjustFormatted: String? = null, compact: Boolean = false) {
     val tc = LocalThemeColors.current
     val st = LocalStrings.current
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors   = CardDefaults.cardColors(containerColor = tc.card),
-        shape    = RoundedCornerShape(16.dp)
+        shape    = RoundedCornerShape(if (compact) 12.dp else 16.dp)
     ) {
-        Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(st.currentFare, color = tc.muted, fontSize = 11.sp, letterSpacing = 1.sp)
-            Text(priceFormatted, color = tc.accent, fontSize = 52.sp,
+        Column(Modifier.padding(if (compact) 12.dp else 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(st.currentFare, color = tc.muted, fontSize = if (compact) 10.sp else 11.sp, letterSpacing = 1.sp)
+            Text(priceFormatted, color = tc.accent, fontSize = if (compact) 44.sp else 52.sp,
                 fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace)
             if (adjustFormatted != null) {
                 Text("${st.inclAdjustment} $adjustFormatted",
                     color = tc.muted, fontSize = 10.sp)
             }
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(if (compact) 3.dp else 4.dp))
             Text(
                 if (isWaiting) st.statusWaiting else st.statusDriving,
                 color      = if (isWaiting) tc.purple else tc.green,
-                fontSize   = 13.sp,
+                fontSize   = if (compact) 12.sp else 13.sp,
                 fontWeight = FontWeight.SemiBold
             )
         }
@@ -739,13 +837,13 @@ fun WaitCard2(waitSeconds: Double, modifier: Modifier) {
             Text(st.waitLabel, color = tc.muted, fontSize = 10.sp, letterSpacing = 1.sp)
             Text(display, color = tc.purple,
                 fontSize = 24.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace)
-            Text("чч:мм:сс", color = tc.muted, fontSize = 11.sp)
+            Text("hh:mm:ss", color = tc.muted, fontSize = 11.sp)
         }
     }
 }
 
 @Composable
-fun RideDurationCard2(elapsedSeconds: Long, modifier: Modifier) {
+fun RideDurationCard2(elapsedSeconds: Long, modifier: Modifier, compact: Boolean = false) {
     val tc       = LocalThemeColors.current
     val st       = LocalStrings.current
     val totalSec = elapsedSeconds.coerceAtLeast(0L)
@@ -754,48 +852,48 @@ fun RideDurationCard2(elapsedSeconds: Long, modifier: Modifier) {
     val s        = totalSec % 60
     val display  = "%02d:%02d:%02d".format(h, m, s)
     Card(modifier = modifier, colors = CardDefaults.cardColors(containerColor = tc.card),
-        shape = RoundedCornerShape(12.dp)) {
+        shape = RoundedCornerShape(if (compact) 10.dp else 12.dp)) {
         Column(
-            Modifier.padding(14.dp).fillMaxHeight(),
+            Modifier.padding(if (compact) 11.dp else 14.dp).fillMaxHeight(),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Text(st.durationField, color = tc.muted, fontSize = 10.sp, letterSpacing = 1.sp)
             Text(display, color = tc.blue,
-                fontSize = 24.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace)
-            Text("hh:mm:ss", color = tc.muted, fontSize = 11.sp)
+                fontSize = if (compact) 21.sp else 24.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace)
+            Text("hh:mm:ss", color = tc.muted, fontSize = if (compact) 10.sp else 11.sp)
         }
     }
 }
 
 // Точка 2 — Скорост с правилна мерна единица
 @Composable
-fun SpeedCard2(speedKmh: Double, settings: AppSettings, modifier: Modifier) {
+fun SpeedCard2(speedKmh: Double, settings: AppSettings, modifier: Modifier, compact: Boolean = false) {
     val tc = LocalThemeColors.current
     val st = LocalStrings.current
     val displaySpeed = if (settings.distanceUnit == DistanceUnit.MILES)
         speedKmh * 0.621371 else speedKmh
     val unit = if (settings.distanceUnit == DistanceUnit.MILES) "mph" else "km/h"
     Card(modifier = modifier, colors = CardDefaults.cardColors(containerColor = tc.card),
-        shape = RoundedCornerShape(12.dp)) {
-        Column(Modifier.padding(14.dp)) {
+        shape = RoundedCornerShape(if (compact) 10.dp else 12.dp)) {
+        Column(Modifier.padding(if (compact) 11.dp else 14.dp)) {
             Text(st.speedLabel, color = tc.muted, fontSize = 10.sp, letterSpacing = 1.sp)
             Text("%.0f".format(displaySpeed), color = tc.textPrimary,
-                fontSize = 32.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace)
-            Text(unit, color = tc.muted, fontSize = 11.sp)
+                fontSize = if (compact) 28.sp else 32.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace)
+            Text(unit, color = tc.muted, fontSize = if (compact) 10.sp else 11.sp)
         }
     }
 }
 
 @Composable
-fun StatMini2(label: String, value: String, color: Color, modifier: Modifier) {
+fun StatMini2(label: String, value: String, color: Color, modifier: Modifier, compact: Boolean = false) {
     val tc = LocalThemeColors.current
     Card(modifier = modifier, colors = CardDefaults.cardColors(containerColor = tc.card),
-        shape = RoundedCornerShape(10.dp)) {
-        Row(Modifier.padding(12.dp).fillMaxWidth(),
+        shape = RoundedCornerShape(if (compact) 9.dp else 10.dp)) {
+        Row(Modifier.padding(if (compact) 10.dp else 12.dp).fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween) {
             Text(label, color = tc.muted, fontSize = 10.sp, letterSpacing = 1.sp)
-            Text(value, color = color, fontSize = 14.sp,
+            Text(value, color = color, fontSize = if (compact) 14.sp else 14.sp,
                 fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
         }
     }
@@ -818,20 +916,20 @@ fun GpsStartButton(onClick: () -> Unit) {
 fun RideControls(isPaused: Boolean, onPause: () -> Unit, onResume: () -> Unit, onStop: () -> Unit) {
     val tc = LocalThemeColors.current
     val st = LocalStrings.current
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(
             onClick  = { if (isPaused) onResume() else onPause() },
-            modifier = Modifier.weight(1f).height(52.dp),
-            shape    = RoundedCornerShape(12.dp),
+            modifier = Modifier.weight(1f).height(50.dp),
+            shape    = RoundedCornerShape(10.dp),
             border   = BorderStroke(1.dp, tc.muted)
         ) {
             Icon(if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause, null, tint = tc.accent)
             Spacer(Modifier.width(6.dp))
             Text(if (isPaused) st.resumeBtn else st.pauseBtn, color = tc.accent)
         }
-        Button(onClick = onStop, modifier = Modifier.weight(1f).height(52.dp),
+        Button(onClick = onStop, modifier = Modifier.weight(1f).height(50.dp),
             colors = ButtonDefaults.buttonColors(containerColor = tc.red),
-            shape  = RoundedCornerShape(12.dp)) {
+            shape  = RoundedCornerShape(10.dp)) {
             Icon(Icons.Default.Stop, null, tint = tc.background)
             Spacer(Modifier.width(6.dp))
             Text(st.endBtn, color = tc.background, fontWeight = FontWeight.Bold)
@@ -962,7 +1060,7 @@ fun TariffSelectorBar(
                             modifier = Modifier.size(12.dp)
                         )
                         Text(
-                            "Цена/км не е настроена — приходът от км ще е 0",
+                            "${st.calc.perKmLabel} = 0",
                             color    = tc.red,
                             fontSize = 10.sp,
                         )
@@ -986,6 +1084,7 @@ fun ShiftBanner(
     onEnd    : () -> Unit,
     onPause  : () -> Unit = {},
     onResume : () -> Unit = {},
+    compact  : Boolean = false,
 ) {
     val tc = LocalThemeColors.current
     val st = LocalStrings.current
@@ -994,19 +1093,19 @@ fun ShiftBanner(
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors   = CardDefaults.cardColors(containerColor = tc.accent.copy(alpha = 0.12f)),
-            shape    = RoundedCornerShape(14.dp),
+            shape    = RoundedCornerShape(if (compact) 10.dp else 14.dp),
         ) {
             Column(
-                Modifier.padding(16.dp).fillMaxWidth(),
+                Modifier.padding(if (compact) 12.dp else 16.dp).fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 8.dp)
             ) {
                 Text(st.shiftNoneTitle, color = tc.textPrimary,
-                    fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    fontSize = if (compact) 14.sp else 16.sp, fontWeight = FontWeight.Bold)
                 Text(st.shiftNoneWarning, color = tc.muted,
-                    fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    lineHeight = 17.sp)
-                Spacer(Modifier.height(4.dp))
+                    fontSize = if (compact) 11.sp else 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    lineHeight = if (compact) 15.sp else 17.sp)
+                Spacer(Modifier.height(if (compact) 3.dp else 4.dp))
                 Button(
                     onClick  = onStart,
                     modifier = Modifier.fillMaxWidth(),
@@ -1042,6 +1141,7 @@ fun ShiftBanner(
         val h   = elapsed / 3600
         val m   = (elapsed % 3600) / 60
         val dur = if (h > 0) "${h}${st.hoursAbbr} ${m}${st.minAbbr}" else "${m}${st.minAbbr}"
+        val idleKm = (shiftTotalKm - shiftClientKm).coerceAtLeast(0.0)
         val statusText = if (isShiftPaused) "${st.pausedLabel}  •  $dur" else dur
         val kmText = "%.1f km total  •  %.1f ${st.withClients}  •  %.1f без клиент"
             
@@ -1049,48 +1149,73 @@ fun ShiftBanner(
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors   = CardDefaults.cardColors(containerColor = cardColor),
-            shape    = RoundedCornerShape(14.dp),
+            shape    = RoundedCornerShape(if (compact) 10.dp else 14.dp),
         ) {
             Row(
-                Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                Modifier.padding(horizontal = if (compact) 12.dp else 16.dp, vertical = if (compact) 10.dp else 12.dp),
                 verticalAlignment     = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Box(Modifier.size(10.dp).background(dotColor, RoundedCornerShape(5.dp)))
+                    Box(Modifier.size(if (compact) 9.dp else 10.dp).background(dotColor, RoundedCornerShape(5.dp)))
                     Column {
                         Text(st.shiftActiveLabel.format(activeShift.shiftNumber),
-                            color = dotColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            color = dotColor, fontSize = if (compact) 13.sp else 13.sp, fontWeight = FontWeight.SemiBold)
                         Text(
                             if (isShiftPaused) "${st.pausedLabel}  •  $dur" else dur,
-                            color = tc.muted, fontSize = 11.sp
+                            color = tc.muted, fontSize = if (compact) 11.sp else 11.sp
                         )
-                        Text("%.1f km".format(shiftTotalKm), color = tc.muted, fontSize = 10.sp)
+                        if (compact) {
+                            Text(
+                                "%.1f ${st.detail.shiftKmLabel}  •  %.1f ${st.detail.clientKmLabel}"
+                                    .format(shiftTotalKm, shiftClientKm),
+                                color = tc.muted,
+                                fontSize = 10.sp,
+                            )
+                        } else {
+                            Text(
+                                "%.1f ${st.detail.shiftKmLabel}".format(shiftTotalKm),
+                                color = tc.muted,
+                                fontSize = 10.sp,
+                            )
+                            Text(
+                                "%.1f ${st.detail.clientKmLabel}".format(shiftClientKm),
+                                color = tc.muted,
+                                fontSize = 10.sp,
+                            )
+                            if (idleKm > 0.05) {
+                                Text(
+                                    "%.1f km".format(idleKm),
+                                    color = tc.muted,
+                                    fontSize = 10.sp,
+                                )
+                            }
+                        }
                         Text(
                             settings.formatPrice(shiftTotalEarned),
                             color = tc.textPrimary,
-                            fontSize = 12.sp,
+                            fontSize = if (compact) 12.sp else 12.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
                         )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 6.dp)) {
                     // Pause / Resume button
                     OutlinedButton(
                         onClick = if (isShiftPaused) onResume else onPause,
                         colors  = ButtonDefaults.outlinedButtonColors(contentColor = amber),
                         border  = androidx.compose.foundation.BorderStroke(1.dp, amber.copy(alpha = 0.7f)),
-                        shape   = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        shape   = RoundedCornerShape(if (compact) 8.dp else 10.dp),
+                        contentPadding = PaddingValues(horizontal = if (compact) 9.dp else 10.dp, vertical = if (compact) 5.dp else 6.dp),
                     ) {
                         if (isShiftPaused) {
-                            Icon(Icons.Default.PlayArrow, null, tint = amber, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.PlayArrow, null, tint = amber, modifier = Modifier.size(if (compact) 15.dp else 16.dp))
                         } else {
-                            Icon(Icons.Default.Pause, null, tint = amber, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.Pause, null, tint = amber, modifier = Modifier.size(if (compact) 15.dp else 16.dp))
                         }
                     }
                     // End button
@@ -1098,12 +1223,12 @@ fun ShiftBanner(
                         onClick = onEnd,
                         colors  = ButtonDefaults.outlinedButtonColors(contentColor = tc.red),
                         border  = androidx.compose.foundation.BorderStroke(1.dp, tc.red.copy(alpha = 0.6f)),
-                        shape   = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        shape   = RoundedCornerShape(if (compact) 8.dp else 10.dp),
+                        contentPadding = PaddingValues(horizontal = if (compact) 10.dp else 12.dp, vertical = if (compact) 5.dp else 6.dp),
                     ) {
-                        Icon(Icons.Default.Stop, null, tint = tc.red, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text(st.shiftEndBtn, color = tc.red, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Icon(Icons.Default.Stop, null, tint = tc.red, modifier = Modifier.size(if (compact) 15.dp else 16.dp))
+                        Spacer(Modifier.width(if (compact) 4.dp else 5.dp))
+                        Text(st.shiftEndBtn, color = tc.red, fontSize = if (compact) 12.sp else 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }

@@ -3,7 +3,12 @@ package com.taxipro.data.db
 import androidx.room.*
 import kotlinx.coroutines.flow.Flow
 
-@Entity(tableName = "shifts")
+@Entity(
+    tableName = "shifts",
+    indices = [
+        Index(value = ["startTime"], name = "index_shifts_startTime"),
+    ],
+)
 data class Shift(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val shiftNumber: Long = 1,

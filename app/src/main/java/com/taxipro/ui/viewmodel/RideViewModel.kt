@@ -2,7 +2,7 @@ package com.taxipro.ui.viewmodel
 
 import android.app.Application
 import androidx.lifecycle.*
-import com.google.android.gms.maps.model.LatLng
+import org.maplibre.android.geometry.LatLng
 import com.taxipro.data.db.*
 import com.taxipro.ui.screens.YAxisScale
 import com.taxipro.ui.screens.calculateYAxisScale
@@ -10,9 +10,20 @@ import com.taxipro.ui.screens.computeAverageShiftEarnings
 import com.taxipro.ui.screens.computeAverageShiftHours
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+data class RideDataCache(
+    val ridesByShift: Map<Long, List<Ride>> = emptyMap(),
+    val shiftsById: Map<Long, Shift> = emptyMap(),
+    val zonesById: Map<Long, Zone> = emptyMap(),
+    val zoneWaitsByShift: Map<Long, List<ZoneWaitSession>> = emptyMap(),
+    val shiftPausesByShift: Map<Long, List<ShiftPauseSession>> = emptyMap(),
+)
 
 class RideViewModel(app: Application) : AndroidViewModel(app) {
     private val dao        = AppDatabase.getInstance(app).rideDao()
@@ -23,13 +34,36 @@ class RideViewModel(app: Application) : AndroidViewModel(app) {
     private val tariffDao  = AppDatabase.getInstance(app).tariffDao()
     private val expenseDao = AppDatabase.getInstance(app).tariffExpenseDao()
 
-    val allRides:    Flow<List<Ride>>           = dao.getAllRides()
-    val allShifts:   Flow<List<Shift>>          = shiftDao.getAllShifts()
-    val allZones:    Flow<List<Zone>>           = zoneDao.getAllZones()
-    val allZoneWaitSessions: Flow<List<ZoneWaitSession>> = zoneWaitDao.getAllSessions()
-    val allShiftPauseSessions: Flow<List<ShiftPauseSession>> = shiftPauseDao.getAllSessions()
-    val allTariffs:  Flow<List<Tariff>>         = tariffDao.getAll()
-    val allExpenses: Flow<List<TariffExpense>>  = expenseDao.getAll()
+    val allRides: StateFlow<List<Ride>> = dao.getAllRides()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val allShifts: StateFlow<List<Shift>> = shiftDao.getAllShifts()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val allZones: StateFlow<List<Zone>> = zoneDao.getAllZones()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val allZoneWaitSessions: StateFlow<List<ZoneWaitSession>> = zoneWaitDao.getAllSessions()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val allShiftPauseSessions: StateFlow<List<ShiftPauseSession>> = shiftPauseDao.getAllSessions()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val allTariffs: StateFlow<List<Tariff>> = tariffDao.getAll()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val allExpenses: StateFlow<List<TariffExpense>> = expenseDao.getAll()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val dataCache: StateFlow<RideDataCache> = combine(
+        allRides,
+        allShifts,
+        allZones,
+        allZoneWaitSessions,
+        allShiftPauseSessions,
+    ) { rides, shifts, zones, zoneWaits, shiftPauses ->
+        RideDataCache(
+            ridesByShift = rides.filter { it.shiftId > 0L }.groupBy { it.shiftId },
+            shiftsById = shifts.associateBy { it.id },
+            zonesById = zones.associateBy { it.id },
+            zoneWaitsByShift = zoneWaits.groupBy { it.shiftId },
+            shiftPausesByShift = shiftPauses.groupBy { it.shiftId },
+        )
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, RideDataCache())
 
     // ── Chart scales (based on last 5 completed shifts) ──────────────────
     private val _chartScale      = MutableStateFlow<YAxisScale?>(null)
@@ -50,6 +84,14 @@ class RideViewModel(app: Application) : AndroidViewModel(app) {
 
     fun getRidesForShift(shift: Shift): Flow<List<Ride>> =
         dao.getRidesForShift(shift.id, shift.shiftNumber, shift.startTime, shift.endTime)
+
+    fun cachedRidesForShift(shift: Shift): List<Ride> =
+        dataCache.value.ridesByShift[shift.id].orEmpty().ifEmpty {
+            dataCache.value.ridesByShift[shift.shiftNumber].orEmpty().filter { ride ->
+                ride.startTime >= shift.startTime &&
+                    (shift.endTime <= 0L || ride.startTime <= shift.endTime)
+            }
+        }
 
     fun updateRide(ride: Ride) = viewModelScope.launch { dao.updateRide(ride) }
 

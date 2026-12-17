@@ -21,17 +21,18 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.google.android.gms.location.LocationServices
-import com.google.android.gms.maps.CameraUpdateFactory
-import com.google.android.gms.maps.model.CameraPosition
-import com.google.android.gms.maps.model.LatLng
-import com.google.android.gms.maps.model.LatLngBounds
-import com.google.maps.android.compose.*
+import org.maplibre.android.geometry.LatLng
+import com.taxipro.BuildConfig
 import com.taxipro.data.ads.CreditFeature
 import com.taxipro.data.db.*
-import com.taxipro.data.network.DirectionsApi
-import com.taxipro.data.network.DirectionRoute
-import com.taxipro.data.network.GoogleMapsRequestCache
-import com.taxipro.data.network.decodePolyline
+import com.taxipro.data.network.GeoapifyApi
+import com.taxipro.data.network.GeoapifyRequestCache
+import com.taxipro.data.network.GeoapifyRouteFeature
+import com.taxipro.data.network.GeoapifyRoutePoint
+import com.taxipro.data.network.geoapifyWaypoints
+import com.taxipro.data.network.resolveGeoapifyRoutePoint
+import com.taxipro.data.network.routeLatLngPairs
+import com.taxipro.data.network.routePointsJson
 import com.taxipro.ui.theme.LocalSettings
 import com.taxipro.ui.theme.LocalStrings
 import com.taxipro.ui.viewmodel.TrackingViewModel
@@ -44,14 +45,14 @@ import java.util.Date
 import java.util.Locale
 import kotlin.coroutines.resume
 
-// ── Route colors (one per alternative) ──────────────────────
+// Route colors (one per alternative)
 private val ROUTE_COLORS = listOf(
     Color(0xFF4A9EFF),
     Color(0xFF2ECC8A),
     Color(0xFFFF9A3C),
 )
 
-// ── Calculated route result ─────────────────────────────────
+// Calculated route result
 private data class RouteResult(
     val summary: String,
     val distanceKm: Double,
@@ -79,6 +80,7 @@ fun RouteCalculatorScreen(vm: TrackingViewModel, settingsRepo: SettingsRepositor
     val scope    = rememberCoroutineScope()
     val st       = LocalStrings.current
     val settings = LocalSettings.current
+    val isBg     = settings.language == AppLanguage.BG
     val tariffs  by vm.tariffs.collectAsState()
     val onUpgrade = LocalOnUpgrade.current
     val isPremium = LocalIsPremium.current
@@ -88,6 +90,7 @@ fun RouteCalculatorScreen(vm: TrackingViewModel, settingsRepo: SettingsRepositor
 
     var fromText  by remember { mutableStateOf("") }
     var toText    by remember { mutableStateOf("") }
+    val stopTexts = remember { mutableStateListOf<String>() }
     var isLoading by remember { mutableStateOf(false) }
     var errorMsg  by remember { mutableStateOf<String?>(null) }
     var routes    by remember { mutableStateOf<List<RouteResult>>(emptyList()) }
@@ -102,7 +105,7 @@ fun RouteCalculatorScreen(vm: TrackingViewModel, settingsRepo: SettingsRepositor
     var showCalculatorLimitDialog by remember { mutableStateOf(false) }
     var showRideLimitDialog by remember { mutableStateOf(false) }
 
-    // Map pin picker: "from", "to", or null
+    // Map pin picker: "from", "to", "stop:<index>", or null
     var showMapPicker by remember { mutableStateOf<String?>(null) }
 
     // Tariff selection
@@ -116,16 +119,8 @@ fun RouteCalculatorScreen(vm: TrackingViewModel, settingsRepo: SettingsRepositor
         }
     }
 
-    val apiKey = remember {
-        try {
-            val ai = context.packageManager.getApplicationInfo(
-                context.packageName, PackageManager.GET_META_DATA
-            )
-            ai.metaData?.getString("com.google.android.geo.API_KEY") ?: ""
-        } catch (_: Exception) { "" }
-    }
-
-    val api = remember { DirectionsApi.create() }
+    val apiKey = BuildConfig.GEOAPIFY_API_KEY
+    val api = remember { GeoapifyApi.create() }
 
     fun activeStartFee()    = selectedTariff?.startFee        ?: settings.startFee
     fun activePricePerKm()  = selectedTariff?.pricePerKm      ?: settings.pricePerKm
@@ -152,22 +147,22 @@ fun RouteCalculatorScreen(vm: TrackingViewModel, settingsRepo: SettingsRepositor
         return (congestionMin * 0.20).coerceAtMost(durMin * 0.15)
     }
 
-    fun buildRouteResult(route: DirectionRoute): RouteResult {
-        val leg      = route.legs.first()
-        val distKm   = leg.distance.value / 1000.0
-        val trafficDuration = leg.duration_in_traffic?.value
-        val durMin   = (trafficDuration ?: leg.duration.value) / 60.0
+    fun buildRouteResult(
+        route: GeoapifyRouteFeature,
+        start: GeoapifyRoutePoint,
+        end: GeoapifyRoutePoint,
+    ): RouteResult {
+        val distKm   = route.properties.distance / 1000.0
+        val durMin   = route.properties.time / 60.0
         val waitMin  = estimateWait(distKm, durMin)
         val sf       = activeStartFee()
         val distCost = distKm * activePricePerKm()
         val waitCost = waitMin * activePricePerMin()
-        val rawPts   = route.overview_polyline?.points?.let { decodePolyline(it) } ?: emptyList()
+        val rawPts   = route.routeLatLngPairs()
         val latLngs  = rawPts.map { (lat, lng) -> LatLng(lat, lng) }
-        val json     = rawPts.joinToString(",", "[", "]") { (lat, lng) -> "[$lat,$lng]" }
+        val json     = routePointsJson(rawPts)
         return RouteResult(
-            summary          = route.summary.ifBlank {
-                leg.start_address.take(22) + " → " + leg.end_address.take(22)
-            },
+            summary          = start.label.take(22) + " -> " + end.label.take(22),
             distanceKm       = distKm,
             durationMin      = durMin,
             estimatedWaitMin = waitMin,
@@ -175,15 +170,15 @@ fun RouteCalculatorScreen(vm: TrackingViewModel, settingsRepo: SettingsRepositor
             distanceCost     = distCost,
             waitCost         = waitCost,
             startFeeCost     = sf,
-            fromAddress      = leg.start_address,
-            toAddress        = leg.end_address,
-            fromLat          = leg.start_location.lat,
-            fromLng          = leg.start_location.lng,
-            toLat            = leg.end_location.lat,
-            toLng            = leg.end_location.lng,
+            fromAddress      = start.label,
+            toAddress        = end.label,
+            fromLat          = start.lat,
+            fromLng          = start.lng,
+            toLat            = end.lat,
+            toLng            = end.lng,
             routePointsJson  = json,
             decodedPoints    = latLngs,
-            usedTrafficDuration = trafficDuration != null,
+            usedTrafficDuration = true,
         )
     }
 
@@ -193,28 +188,51 @@ fun RouteCalculatorScreen(vm: TrackingViewModel, settingsRepo: SettingsRepositor
         routes = emptyList(); savedIdx = emptySet()
         scope.launch {
             try {
-                val now = System.currentTimeMillis()
-                val departureTimeSec = if (rideStartMs >= now - 60_000L) rideStartMs / 1000L else null
-                val resp = GoogleMapsRequestCache.cachedDirections(
-                    context = context,
-                    api = api,
-                    origin = fromText.trim(),
-                    destination = toText.trim(),
-                    alternatives = isPremium,
-                    apiKey = apiKey,
-                    language = apiLangForSettings(settings),
-                    departureTime = departureTimeSec,
-                    trafficModel = if (departureTimeSec != null) "best_guess" else null,
-                )
-                if (resp.status != "OK" || resp.routes.isEmpty()) {
-                    errorMsg = when (resp.status) {
-                        "ZERO_RESULTS"   -> st.calc.noRouteFound
-                        "NOT_FOUND"      -> st.calc.addressNotFound
-                        "REQUEST_DENIED" -> st.calc.directionsApiError
-                        else             -> "Error: ${resp.status}"
+                if (apiKey.isBlank()) {
+                    errorMsg = "Geoapify API key is missing"
+                    return@launch
+                }
+                val apiLang = apiLangForSettings(settings)
+                val stopInputs = stopTexts
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                val resolvedPoints = (listOf(fromText.trim()) + stopInputs + listOf(toText.trim()))
+                    .map { input ->
+                        resolveGeoapifyRoutePoint(
+                            context = context,
+                            api = api,
+                            input = input,
+                            apiKey = apiKey,
+                            language = apiLang,
+                        )
                     }
+                if (resolvedPoints.any { it == null }) {
+                    errorMsg = st.calc.addressNotFound
                 } else {
-                    routes = resp.routes.take(if (isPremium) 3 else 1).map { buildRouteResult(it) }
+                    val points = resolvedPoints.filterNotNull()
+                    val routeTypes = if (isPremium && stopInputs.isEmpty()) {
+                        listOf("balanced", "short", "less_maneuvers")
+                    } else {
+                        listOf("balanced")
+                    }
+                    val fetchedRoutes = routeTypes.flatMap { routeType ->
+                        GeoapifyRequestCache.cachedRoute(
+                            context = context,
+                            api = api,
+                            waypoints = geoapifyWaypoints(points),
+                            apiKey = apiKey,
+                            language = apiLang,
+                            type = routeType,
+                        ).features
+                    }
+                    if (fetchedRoutes.isEmpty()) {
+                        errorMsg = st.calc.noRouteFound
+                    } else {
+                        routes = fetchedRoutes
+                            .distinctBy { route -> route.routeLatLngPairs().take(10) }
+                            .take(if (isPremium && stopInputs.isEmpty()) 3 else 1)
+                            .map { buildRouteResult(it, points.first(), points.last()) }
+                    }
                 }
             } catch (e: Exception) {
                 errorMsg = "${st.calc.networkError} ${e.localizedMessage}"
@@ -231,7 +249,7 @@ fun RouteCalculatorScreen(vm: TrackingViewModel, settingsRepo: SettingsRepositor
         }
         val rideStartMs = selectedRideStartMs()
         if (rideStartMs == null) {
-            errorMsg = "Invalid start time"
+            errorMsg = if (isBg) "Невалиден начален час" else "Invalid start time"
             return
         }
         adActions.consumeCalculator { allowed ->
@@ -240,7 +258,7 @@ fun RouteCalculatorScreen(vm: TrackingViewModel, settingsRepo: SettingsRepositor
         }
     }
 
-    // ── UI ───────────────────────────────────────────────────
+    // UI
     Column(
         Modifier
             .fillMaxSize()
@@ -300,9 +318,49 @@ fun RouteCalculatorScreen(vm: TrackingViewModel, settingsRepo: SettingsRepositor
         )
         Spacer(Modifier.height(10.dp))
 
+        stopTexts.forEachIndexed { idx, stopText ->
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Box(Modifier.weight(1f)) {
+                    AddressInputField(
+                        value         = stopText,
+                        onValueChange = { stopTexts[idx] = it },
+                        label         = if (isBg) "Спирка ${idx + 1}" else "Stop ${idx + 1}",
+                        accentColor   = ROUTE_COLORS[idx % ROUTE_COLORS.size],
+                        api           = api,
+                        apiKey        = apiKey,
+                        onMyLocation  = { addr -> stopTexts[idx] = addr },
+                        onPickFromMap = { showMapPicker = "stop:$idx" },
+                    )
+                }
+                IconButton(
+                    onClick = { stopTexts.removeAt(idx) },
+                    modifier = Modifier.padding(top = 8.dp),
+                ) {
+                    Icon(Icons.Default.Close, null, tint = tc.red)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+
+        OutlinedButton(
+            onClick = { stopTexts.add("") },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = tc.accent),
+        ) {
+            Icon(Icons.Default.AddLocationAlt, null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(if (isBg) "Добави спирка" else "Add stop")
+        }
+        Spacer(Modifier.height(10.dp))
+
         // Swap
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-            IconButton(onClick = { val t = fromText; fromText = toText; toText = t }) {
+            IconButton(onClick = { val t = fromText; fromText = toText; toText = t; stopTexts.reverse() }) {
                 Icon(Icons.Default.SwapVert, st.calc.swapLabel, tint = tc.accent)
             }
         }
@@ -429,15 +487,31 @@ fun RouteCalculatorScreen(vm: TrackingViewModel, settingsRepo: SettingsRepositor
         Spacer(Modifier.height(80.dp))
     }
 
-    // ── Map pin picker dialog ────────────────────────────────
+    // Map pin picker dialog
     showMapPicker?.let { field ->
         MapPinPickerDialog(
-            title     = if (field == "from") st.calc.fromPointLabel else st.calc.toPointLabel,
+            title     = when {
+                field == "from" -> st.calc.fromPointLabel
+                field == "to" -> st.calc.toPointLabel
+                field.startsWith("stop:") -> if (isBg) {
+                    "Спирка ${(field.substringAfter(":").toIntOrNull() ?: 0) + 1}"
+                } else {
+                    "Stop ${(field.substringAfter(":").toIntOrNull() ?: 0) + 1}"
+                }
+                else -> st.calc.toPointLabel
+            },
             api       = api,
             apiKey    = apiKey,
             onDismiss = { showMapPicker = null },
             onConfirm = { address ->
-                if (field == "from") fromText = address else toText = address
+                when {
+                    field == "from" -> fromText = address
+                    field == "to" -> toText = address
+                    field.startsWith("stop:") -> {
+                        val idx = field.substringAfter(":").toIntOrNull()
+                        if (idx != null && idx in stopTexts.indices) stopTexts[idx] = address
+                    }
+                }
                 showMapPicker = null
             }
         )
@@ -446,8 +520,11 @@ fun RouteCalculatorScreen(vm: TrackingViewModel, settingsRepo: SettingsRepositor
     if (showCalculatorLimitDialog) {
         CreditLimitDialog(
             feature = CreditFeature.Calculator,
-            title = "Route calculator limit reached",
-            message = "The free plan includes ${creditsState.config.dailyFreeCalculator} route calculation per day. Use ${creditsState.config.calculatorCreditCost} credits, watch an ad, or upgrade to Premium.",
+            title = if (isBg) "Лимитът на калкулатора е достигнат" else "Route calculator limit reached",
+            message = if (isBg)
+                "Безплатният план включва ${creditsState.config.dailyFreeCalculator} изчисление на маршрут на ден. Използвай ${creditsState.config.calculatorCreditCost} кредита, гледай реклама или отключи Premium."
+            else
+                "The free plan includes ${creditsState.config.dailyFreeCalculator} route calculation per day. Use ${creditsState.config.calculatorCreditCost} credits, watch an ad, or upgrade to Premium.",
             onUseCredits = {
                 adActions.consumeCalculator { allowed ->
                     if (allowed) {
@@ -468,8 +545,11 @@ fun RouteCalculatorScreen(vm: TrackingViewModel, settingsRepo: SettingsRepositor
     if (showRideLimitDialog) {
         CreditLimitDialog(
             feature = CreditFeature.Ride,
-            title = "Daily ride limit reached",
-            message = "The free plan includes ${creditsState.config.dailyFreeRides} rides per day. Use credits, watch an ad, or upgrade to Premium before saving another ride.",
+            title = if (isBg) "Дневният лимит за курсове е достигнат" else "Daily ride limit reached",
+            message = if (isBg)
+                "Безплатният план включва ${creditsState.config.dailyFreeRides} курса на ден. Използвай кредити, гледай реклама или отключи Premium преди да запишеш още един курс."
+            else
+                "The free plan includes ${creditsState.config.dailyFreeRides} rides per day. Use credits, watch an ad, or upgrade to Premium before saving another ride.",
             onUseCredits = null,
             onWatchAd = { activity?.let { adActions.watchRewarded(it) } },
             onUpgrade = {
@@ -484,12 +564,12 @@ fun RouteCalculatorScreen(vm: TrackingViewModel, settingsRepo: SettingsRepositor
 internal fun apiLangForSettings(settings: AppSettings): String =
     if (settings.language.code == "bg") "bg" else "en"
 
-// ── Map pin picker dialog ────────────────────────────────────
+// Map pin picker dialog
 @SuppressLint("MissingPermission")
 @Composable
 internal fun MapPinPickerDialog(
     title: String,
-    api: DirectionsApi,
+    api: GeoapifyApi,
     apiKey: String,
     onDismiss: () -> Unit,
     onConfirm: (address: String) -> Unit,
@@ -507,9 +587,6 @@ internal fun MapPinPickerDialog(
     var selectedAddress by remember { mutableStateOf<String?>(null) }
     var isGeocoding     by remember { mutableStateOf(false) }
 
-    val cameraState = rememberCameraPositionState {
-        position = CameraPosition.fromLatLngZoom(LatLng(42.698, 23.322), 12f)
-    }
     val originalPoints = remember(originalStart, originalEnd) {
         listOfNotNull(originalStart, originalEnd)
     }
@@ -541,18 +618,8 @@ internal fun MapPinPickerDialog(
             }
 
             loc?.let {
-                cameraState.animate(
-                    CameraUpdateFactory.newLatLngZoom(LatLng(it.latitude, it.longitude), 15f)
-                )
-            }
-            if (originalPoints.size >= 2) {
-                val bounds = LatLngBounds.Builder().also { b ->
-                    originalPoints.forEach { b.include(it) }
-                }.build()
-                cameraState.animate(CameraUpdateFactory.newLatLngBounds(bounds, 90))
-            } else {
-                originalPoints.firstOrNull()?.let {
-                    cameraState.animate(CameraUpdateFactory.newLatLngZoom(it, 15f))
+                if (selectedLatLng == null && originalPoints.isEmpty()) {
+                    selectedLatLng = LatLng(it.latitude, it.longitude)
                 }
             }
         } catch (_: Exception) { }
@@ -564,16 +631,26 @@ internal fun MapPinPickerDialog(
     ) {
         Box(Modifier.fillMaxSize().background(tc.background)) {
 
-            GoogleMap(
-                modifier            = Modifier.fillMaxSize(),
-                cameraPositionState = cameraState,
-                uiSettings          = MapUiSettings(
-                    zoomControlsEnabled     = true,
-                    myLocationButtonEnabled = false,
-                    mapToolbarEnabled       = false,
+            MapLibreRouteMap(
+                modifier = Modifier.fillMaxSize(),
+                routes = emptyList(),
+                markers = originalPoints.mapIndexed { idx, point ->
+                    MapLibreMarkerPoint(
+                        lat = point.latitude,
+                        lng = point.longitude,
+                        color = if (idx == 0) Color(0xFF9E9E9E) else Color(0xFFBDBDBD),
+                    )
+                } + listOfNotNull(
+                    selectedLatLng?.let { point ->
+                        MapLibreMarkerPoint(point.latitude, point.longitude, Color(0xFFF44336))
+                    }
                 ),
-                properties = MapProperties(isMyLocationEnabled = true),
-                onMapClick = { latLng ->
+                fallbackCenter = originalPoints.firstOrNull()?.let { it.latitude to it.longitude }
+                    ?: selectedLatLng?.let { it.latitude to it.longitude }
+                    ?: (42.698 to 23.322),
+                fallbackZoom = 15.0,
+                onMapClick = { lat, lng ->
+                    val latLng = LatLng(lat, lng)
                     selectedLatLng  = latLng
                     selectedAddress = null
                     isGeocoding     = true
@@ -588,7 +665,7 @@ internal fun MapPinPickerDialog(
                         }
                         if (selectedAddress == null && apiKey.isNotBlank()) {
                             try {
-                                val resp = GoogleMapsRequestCache.cachedReverseGeocode(
+                                val resp = GeoapifyRequestCache.cachedReverseGeocode(
                                     context = context,
                                     api = api,
                                     lat = latLng.latitude,
@@ -596,42 +673,13 @@ internal fun MapPinPickerDialog(
                                     apiKey = apiKey,
                                     language = apiLang,
                                 )
-                                selectedAddress = resp.results.firstOrNull()?.formatted_address
+                                selectedAddress = resp.results.firstOrNull()?.formatted
                             } catch (_: Exception) { }
                         }
                         isGeocoding = false
                     }
-                }
-            ) {
-                originalStart?.let { pt ->
-                    Marker(
-                        state = MarkerState(position = pt),
-                        title = st.calc.fromPointLabel,
-                        icon = createLabeledMarker(android.graphics.Color.parseColor("#9E9E9E"), "S"),
-                        zIndex = 1f,
-                    )
-                }
-                originalEnd?.let { pt ->
-                    Marker(
-                        state = MarkerState(position = pt),
-                        title = st.calc.toPointLabel,
-                        icon = createLabeledMarker(android.graphics.Color.parseColor("#BDBDBD"), "E"),
-                        zIndex = 1f,
-                    )
-                }
-                selectedLatLng?.let { pt ->
-                    Marker(
-                        state  = MarkerState(position = pt),
-                        title  = selectedAddress ?: "",
-                        icon   = createLabeledMarker(
-                            if (title.contains("Start") || title.contains("Начал")) 0xFF4CAF50.toInt()
-                            else 0xFFF44336.toInt(),
-                            "P"
-                        ),
-                        zIndex = 2f,
-                    )
-                }
-            }
+                },
+            )
 
             // Back button
             IconButton(
@@ -711,7 +759,7 @@ internal fun MapPinPickerDialog(
     }
 }
 
-// ── Address input with autocomplete + my-location + map pin ─
+// Address input with autocomplete + my-location + map pin
 @SuppressLint("MissingPermission")
 @Composable
 internal fun AddressInputField(
@@ -719,7 +767,7 @@ internal fun AddressInputField(
     onValueChange: (String) -> Unit,
     label: String,
     accentColor: Color,
-    api: DirectionsApi,
+    api: GeoapifyApi,
     apiKey: String,
     onMyLocation: (String) -> Unit,
     onPickFromMap: () -> Unit,
@@ -739,7 +787,7 @@ internal fun AddressInputField(
     // Current device location used to bias autocomplete toward nearby results.
     var userLatLng       by remember { mutableStateOf<String?>(null) }
 
-    // Fetch user location once — used only for autocomplete biasing, no permission request needed
+    // Fetch user location once - used only for autocomplete biasing, no permission request needed
     // (the app already holds ACCESS_FINE_LOCATION for GPS tracking).
     LaunchedEffect(Unit) {
         try {
@@ -749,7 +797,7 @@ internal fun AddressInputField(
                     .addOnSuccessListener { cont.resume(it) }
                     .addOnFailureListener { cont.resume(null) }
             }
-            if (loc != null) userLatLng = "${loc.latitude},${loc.longitude}"
+            if (loc != null) userLatLng = "${loc.longitude},${loc.latitude}"
         } catch (_: Exception) { }
     }
 
@@ -768,20 +816,19 @@ internal fun AddressInputField(
 
         var fetched = false
 
-        // Try Google Places Autocomplete
+        // Try Geoapify address autocomplete
         if (apiKey.isNotBlank()) {
             try {
-                val resp = GoogleMapsRequestCache.cachedAutocomplete(
+                val resp = GeoapifyRequestCache.cachedAutocomplete(
                     context = context,
                     api = api,
                     input = value,
                     apiKey = apiKey,
                     language = apiLang,
-                    location = userLatLng,
-                    radius = if (userLatLng != null) 50_000 else null,
+                    bias = userLatLng?.let { "proximity:$it" },
                 )
-                if (resp.predictions.isNotEmpty()) {
-                    suggestions  = resp.predictions.map { it.description }
+                if (resp.results.isNotEmpty()) {
+                    suggestions  = resp.results.map { it.formatted }
                     showDropdown = true
                     fetched = true
                 }
@@ -807,7 +854,7 @@ internal fun AddressInputField(
         OutlinedTextField(
             value         = value,
             onValueChange = {
-                skipAutocomplete = false   // user is typing manually — re-enable autocomplete
+                skipAutocomplete = false   // user is typing manually - re-enable autocomplete
                 onValueChange(it)
                 if (it.length < 4) { suggestions = emptyList(); showDropdown = false }
             },
@@ -842,7 +889,7 @@ internal fun AddressInputField(
                                         }
                                         if (loc != null) {
                                             var addr: String? = null
-                                            // Try Android Geocoder first; Google is the paid fallback.
+                                            // Try Android Geocoder first; Geoapify is the network fallback.
                                             if (addr == null) {
                                                 try {
                                                     @Suppress("DEPRECATION")
@@ -853,7 +900,7 @@ internal fun AddressInputField(
                                             }
                                             if (addr == null && apiKey.isNotBlank()) {
                                                 try {
-                                                    val resp = GoogleMapsRequestCache.cachedReverseGeocode(
+                                                    val resp = GeoapifyRequestCache.cachedReverseGeocode(
                                                         context = context,
                                                         api = api,
                                                         lat = loc.latitude,
@@ -861,7 +908,7 @@ internal fun AddressInputField(
                                                         apiKey = apiKey,
                                                         language = apiLang,
                                                     )
-                                                    addr = resp.results.firstOrNull()?.formatted_address
+                                                    addr = resp.results.firstOrNull()?.formatted
                                                 } catch (_: Exception) { }
                                             }
                                             if (addr != null) {
@@ -940,7 +987,7 @@ internal fun AddressInputField(
     }
 }
 
-// ── Route card ──────────────────────────────────────────────
+// Route card
 @Composable
 private fun RideStartTimeCard(
     hourText: String,
@@ -1097,7 +1144,7 @@ private fun RouteCard(
             }
             Spacer(Modifier.height(12.dp))
 
-            // Fare adjustment + tip — only visible before saving
+            // Fare adjustment + tip - only visible before saving
             if (!isSaved) {
                 FareAdjustCard(
                     currentAdjust = fareAdj,
@@ -1151,7 +1198,7 @@ private fun RouteCard(
     }
 }
 
-// ── Routes map ──────────────────────────────────────────────
+// Routes map
 @Composable
 private fun RoutesMapView(routes: List<RouteResult>) {
     val tc = LocalThemeColors.current
@@ -1160,60 +1207,24 @@ private fun RoutesMapView(routes: List<RouteResult>) {
     val allPoints = routes.flatMap { it.decodedPoints }
     if (allPoints.isEmpty()) return
 
-    val boundsBuilder = LatLngBounds.Builder()
-    allPoints.forEach { boundsBuilder.include(it) }
-    val bounds = boundsBuilder.build()
-
-    val cameraState = rememberCameraPositionState {
-        position = CameraPosition.fromLatLngZoom(bounds.center, 12f)
-    }
-
-    LaunchedEffect(routes) {
-        cameraState.animate(CameraUpdateFactory.newLatLngBounds(bounds, 80), durationMs = 600)
-    }
-
     Card(
         shape  = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = tc.card),
     ) {
-        GoogleMap(
-            modifier            = Modifier.fillMaxWidth().height(260.dp),
-            cameraPositionState = cameraState,
-            uiSettings          = MapUiSettings(
-                zoomControlsEnabled     = false,
-                myLocationButtonEnabled = false,
-                mapToolbarEnabled       = false,
+        MapLibreRouteMap(
+            modifier = Modifier.fillMaxWidth().height(260.dp),
+            routes = routes.map { route -> route.decodedPoints.map { it.latitude to it.longitude } },
+            routeColors = ROUTE_COLORS,
+            markers = listOfNotNull(
+                routes.first().decodedPoints.firstOrNull()?.let {
+                    MapLibreMarkerPoint(it.latitude, it.longitude, Color(0xFF4CAF50))
+                },
+                routes.first().decodedPoints.lastOrNull()?.let {
+                    MapLibreMarkerPoint(it.latitude, it.longitude, Color(0xFFF44336))
+                },
             ),
-            properties = MapProperties(),
-        ) {
-            routes.forEachIndexed { idx, route ->
-                if (route.decodedPoints.isNotEmpty()) {
-                    Polyline(
-                        points   = route.decodedPoints,
-                        color    = ROUTE_COLORS[idx % ROUTE_COLORS.size],
-                        width    = if (idx == 0) 18f else 12f,
-                        zIndex   = (routes.size - idx).toFloat(),
-                    )
-                }
-            }
-            val mapSt = LocalStrings.current
-            routes.first().decodedPoints.firstOrNull()?.let { pt ->
-                Marker(
-                    state  = MarkerState(position = pt),
-                    title  = mapSt.history.startMarker,
-                    icon   = createLabeledMarker(android.graphics.Color.parseColor("#4CAF50"), "S"),
-                    zIndex = 2f,
-                )
-            }
-            routes.first().decodedPoints.lastOrNull()?.let { pt ->
-                Marker(
-                    state  = MarkerState(position = pt),
-                    title  = mapSt.history.endMarker,
-                    icon   = createLabeledMarker(android.graphics.Color.parseColor("#F44336"), "E"),
-                    zIndex = 2f,
-                )
-            }
-        }
+            fallbackCenter = allPoints.first().let { it.latitude to it.longitude },
+        )
 
         Row(
             Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1238,7 +1249,7 @@ private fun RoutesMapView(routes: List<RouteResult>) {
     }
 }
 
-// ── Helpers ─────────────────────────────────────────────────
+// Helpers
 @Composable
 private fun MetricCol(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, value: String) {
     val tc = LocalThemeColors.current
@@ -1264,3 +1275,4 @@ private fun fmtDuration(minutes: Double, secAbbr: String, minAbbr: String): Stri
     val sec = (minutes * 60).toLong()
     return if (sec < 60) "$sec $secAbbr" else "%d:%02d $minAbbr".format(sec / 60, sec % 60)
 }
+

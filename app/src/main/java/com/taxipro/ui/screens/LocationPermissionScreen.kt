@@ -16,10 +16,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
+import com.taxipro.data.db.AppLanguage
+import com.taxipro.ui.theme.LocalSettings
 
 @Composable
 fun LocationPermissionScreen(onGranted: () -> Unit) {
     val tc   = LocalThemeColors.current
+    val isBg = LocalSettings.current.language == AppLanguage.BG
     var step by remember { mutableStateOf(1) }  // 1 = fine location, 2 = background
 
     // Step 1: Fine + Coarse location
@@ -56,15 +59,22 @@ fun LocationPermissionScreen(onGranted: () -> Unit) {
         Spacer(Modifier.height(24.dp))
 
         if (step == 1) {
-            Text("GPS Access Required", color = tc.textPrimary,
+            Text(if (isBg) "Нужен е GPS достъп" else "GPS Access Required", color = tc.textPrimary,
                 fontSize = 24.sp, fontWeight = FontWeight.Black)
             Spacer(Modifier.height(12.dp))
             Text(
-                "TaxiPro needs precise GPS location to:\n\n" +
-                        "• Measure exact kilometres driven\n" +
-                        "• Detect waiting time automatically\n" +
-                        "• Show the real route on the map\n" +
-                        "• Keep tracking with screen off",
+                if (isBg)
+                    "TaxiPro има нужда от точна GPS локация, за да:\n\n" +
+                        "- измерва точните изминати километри\n" +
+                        "- засича престоя автоматично\n" +
+                        "- показва реалния маршрут на картата\n" +
+                        "- продължава да следи при изгасен екран"
+                else
+                    "TaxiPro needs precise GPS location to:\n\n" +
+                        "- Measure exact kilometres driven\n" +
+                        "- Detect waiting time automatically\n" +
+                        "- Show the real route on the map\n" +
+                        "- Keep tracking with screen off",
                 color = tc.muted, fontSize = 14.sp,
                 textAlign = TextAlign.Center, lineHeight = 22.sp
             )
@@ -80,16 +90,19 @@ fun LocationPermissionScreen(onGranted: () -> Unit) {
                 colors   = ButtonDefaults.buttonColors(containerColor = tc.accent),
                 shape    = RoundedCornerShape(14.dp)
             ) {
-                Text("ALLOW GPS", color = tc.background,
+                Text(if (isBg) "РАЗРЕШИ GPS" else "ALLOW GPS", color = tc.background,
                     fontWeight = FontWeight.Black, fontSize = 15.sp)
             }
         } else {
-            Text("Always-on GPS", color = tc.textPrimary,
+            Text(if (isBg) "GPS при изгасен екран" else "Always-on GPS", color = tc.textPrimary,
                 fontSize = 24.sp, fontWeight = FontWeight.Black)
             Spacer(Modifier.height(12.dp))
             Text(
-                "For GPS to work with the screen off, tap 'Allow' " +
-                        "and then select \"Allow all the time\" in the next screen.\n\n" +
+                if (isBg)
+                    "За да работи GPS при изгасен екран, натисни \"Разреши\" и после избери \"Разрешавай през цялото време\".\n\n" +
+                        "Така TaxiPro може да следи маршрута, когато телефонът е в джоба ти."
+                else
+                    "For GPS to work with the screen off, tap 'Allow' and then select \"Allow all the time\" in the next screen.\n\n" +
                         "This lets TaxiPro keep tracking when your phone is in your pocket.",
                 color = tc.muted, fontSize = 14.sp,
                 textAlign = TextAlign.Center, lineHeight = 22.sp
@@ -107,12 +120,12 @@ fun LocationPermissionScreen(onGranted: () -> Unit) {
                 colors   = ButtonDefaults.buttonColors(containerColor = tc.accent),
                 shape    = RoundedCornerShape(14.dp)
             ) {
-                Text("ALLOW ALWAYS-ON GPS", color = tc.background,
+                Text(if (isBg) "РАЗРЕШИ ФОНОВ GPS" else "ALLOW ALWAYS-ON GPS", color = tc.background,
                     fontWeight = FontWeight.Black, fontSize = 15.sp)
             }
             Spacer(Modifier.height(12.dp))
             TextButton(onClick = { onGranted() }) {
-                Text("Skip for now", color = tc.muted, fontSize = 13.sp)
+                Text(if (isBg) "Пропусни засега" else "Skip for now", color = tc.muted, fontSize = 13.sp)
             }
         }
     }

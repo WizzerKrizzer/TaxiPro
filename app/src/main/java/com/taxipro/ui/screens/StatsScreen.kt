@@ -1,5 +1,6 @@
 package com.taxipro.ui.screens
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,11 +44,11 @@ import com.taxipro.ui.theme.LocalSettings
 import com.taxipro.ui.viewmodel.RideViewModel
 import java.util.*
 
-private fun formatStatsDuration(totalMs: Long): String {
+private fun formatStatsDuration(totalMs: Long, hoursAbbr: String, minAbbr: String): String {
     val totalMinutes = (totalMs / 60_000L).coerceAtLeast(0L)
     val hours = totalMinutes / 60
     val minutes = totalMinutes % 60
-    return if (hours > 0) "${hours}ч ${minutes}м" else "${minutes}м"
+    return if (hours > 0) "${hours}$hoursAbbr ${minutes}$minAbbr" else "${minutes}$minAbbr"
 }
 
 private data class StatsRouteFilter(
@@ -68,11 +69,12 @@ private fun statsRouteFilter(ride: Ride, zones: List<Zone>, outsideLabel: String
 @Composable
 fun StatsScreen(vm: RideViewModel, repo: SettingsRepository) {
     val tc          = LocalThemeColors.current
-    val allRides    by vm.allRides.collectAsState(initial = emptyList())
-    val allShifts   by vm.allShifts.collectAsState(initial = emptyList())
-    val allExpenses by vm.allExpenses.collectAsState(initial = emptyList())
-    val allZones    by vm.allZones.collectAsState(initial = emptyList())
-    val allZoneWaitSessions by vm.allZoneWaitSessions.collectAsState(initial = emptyList())
+    val allRides    by vm.allRides.collectAsStateWithLifecycle(initialValue = emptyList())
+    val allShifts   by vm.allShifts.collectAsStateWithLifecycle(initialValue = emptyList())
+    val allExpenses by vm.allExpenses.collectAsStateWithLifecycle(initialValue = emptyList())
+    val allZones    by vm.allZones.collectAsStateWithLifecycle(initialValue = emptyList())
+    val allZoneWaitSessions by vm.allZoneWaitSessions.collectAsStateWithLifecycle(initialValue = emptyList())
+    val dataCache   by vm.dataCache.collectAsStateWithLifecycle()
     val st          = LocalStrings.current
     val settings    = LocalSettings.current
     val isPremium   = LocalIsPremium.current
@@ -259,16 +261,14 @@ fun StatsScreen(vm: RideViewModel, repo: SettingsRepository) {
     val totalWorkStr = run {
         val h = (totalWorkMs / 3_600_000L).toInt()
         val m = ((totalWorkMs % 3_600_000L) / 60_000L).toInt()
-        if (h > 0) "${h}ч ${m}мин" else "${m}мин"
+        if (h > 0) "${h}${st.hoursAbbr} ${m}${st.minAbbr}" else "${m}${st.minAbbr}"
     }
     val uniqueShifts = filtered.map { it.shiftId }.filter { it > 0L }.toSet().size
     val avgPerShift  = if (uniqueShifts > 0) total / uniqueShifts else avgPerRide
     val completedShiftsAllTime = remember(allShifts) {
         allShifts.filter { it.endTime > it.startTime }
     }
-    val ridesByShiftAllTime = remember(allRides) {
-        allRides.filter { it.shiftId > 0L && it.endTime > 0L }.groupBy { it.shiftId }
-    }
+    val ridesByShiftAllTime = dataCache.ridesByShift
     val avgWorkTimePerShiftAllTime = remember(completedShiftsAllTime) {
         if (completedShiftsAllTime.isEmpty()) 0L
         else completedShiftsAllTime.sumOf { (it.endTime - it.startTime).coerceAtLeast(0L) } / completedShiftsAllTime.size
@@ -961,7 +961,7 @@ fun StatsScreen(vm: RideViewModel, repo: SettingsRepository) {
             val cashCount = filtered.size - cardCount
             val cardPct   = if (filtered.isNotEmpty()) cardCount * 100 / filtered.size else 0
             val rows = mutableListOf(
-                "${st.workTime} / ${st.avgShift.lowercase()}" to formatStatsDuration(avgWorkTimePerShiftAllTime),
+                "${st.workTime} / ${st.avgShift.lowercase()}" to formatStatsDuration(avgWorkTimePerShiftAllTime, st.hoursAbbr, st.minAbbr),
                 "${st.grossRevenue} / ${st.avgShift.lowercase()}" to settings.formatPrice(avgGrossPerShiftAllTime),
                 "${st.totalKm} / ${st.avgShift.lowercase()}" to settings.formatDistance(avgKmPerShiftAllTime),
                 st.totalTips to settings.formatPrice(totalTip),
@@ -970,9 +970,9 @@ fun StatsScreen(vm: RideViewModel, repo: SettingsRepository) {
                 "${st.card.replace("💳 ", "")} / ${st.cash.replace("💵 ", "")}" to "$cardCount / $cashCount  ($cardPct%)",
                 st.peakHour  to "${bestHour}:00 – ${bestHour+1}:00",
             )
-            rows += "Най-дълго чакане в зона" to (
+            rows += st.facts.factLongestWait to (
                 longestZoneWait?.let {
-                    "${it.zoneName}  •  ${formatStatsDuration(it.durationMs)}  •  " +
+                    "${it.zoneName}  •  ${formatStatsDuration(it.durationMs, st.hoursAbbr, st.minAbbr)}  •  " +
                         "${SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(it.startTime))}-${SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(it.endTime))}"
                 } ?: "—"
             )

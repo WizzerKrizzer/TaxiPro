@@ -31,6 +31,18 @@ import com.taxipro.ui.viewmodel.PremiumViewModel
 private val Gold    = Color(0xFFFFBF00)
 private val GoldDim = Color(0xFFFFD966)
 
+private fun List<com.android.billingclient.api.ProductDetails.PricingPhase>.recurringPhase() =
+    firstOrNull {
+        it.recurrenceMode == com.android.billingclient.api.ProductDetails.RecurrenceMode.INFINITE_RECURRING
+    } ?: lastOrNull()
+
+private fun com.android.billingclient.api.ProductDetails.hasSevenDayTrialOffer() =
+    subscriptionOfferDetails.orEmpty().any { offer ->
+        offer.pricingPhases.pricingPhaseList.any {
+            it.priceAmountMicros == 0L && it.billingPeriod == "P1W"
+        }
+    }
+
 @Composable
 fun PremiumScreen(premiumVm: PremiumViewModel) {
     val tc        = LocalThemeColors.current
@@ -42,7 +54,6 @@ fun PremiumScreen(premiumVm: PremiumViewModel) {
     val purchState   by premiumVm.purchaseState.collectAsState()
     val detMonthly   by premiumVm.detailsMonthly.collectAsState()
     val detYearly    by premiumVm.detailsYearly.collectAsState()
-    val detLifetime  by premiumVm.detailsLifetime.collectAsState()
     val debugOverride by premiumVm.debugPlanOverride.collectAsState(initial = null)
 
     val isLoading = purchState is BillingManager.PurchaseUiState.Loading
@@ -54,16 +65,14 @@ fun PremiumScreen(premiumVm: PremiumViewModel) {
 
     // Helper: extract price string from ProductDetails
     fun monthlyPrice()  = detMonthly?.subscriptionOfferDetails
-        ?.firstOrNull()?.pricingPhases?.pricingPhaseList?.firstOrNull()?.formattedPrice ?: "—"
+        ?.firstOrNull()?.pricingPhases?.pricingPhaseList?.recurringPhase()?.formattedPrice ?: "—"
     fun yearlyPrice()   = detYearly?.subscriptionOfferDetails
-        ?.firstOrNull()?.pricingPhases?.pricingPhaseList?.firstOrNull()?.formattedPrice ?: "—"
-    fun lifetimePrice() = detLifetime?.oneTimePurchaseOfferDetails?.formattedPrice ?: "—"
-
+        ?.firstOrNull()?.pricingPhases?.pricingPhaseList?.recurringPhase()?.formattedPrice ?: "—"
     // Whether the currently selected plan's details have loaded
     val canPurchase = !isLoading && when (selectedPlan) {
         PlanType.MONTHLY  -> detMonthly  != null
         PlanType.YEARLY   -> detYearly   != null
-        PlanType.LIFETIME -> detLifetime != null
+        PlanType.LIFETIME -> false
     }
 
     Column(
@@ -150,6 +159,17 @@ fun PremiumScreen(premiumVm: PremiumViewModel) {
 
         // ── Plan selector ─────────────────────────────────────────────────────
         if (!isPremium) {
+            if (detMonthly?.hasSevenDayTrialOffer() == true) {
+                FreeTrialCard(
+                    title = st.premium.trialTitle,
+                    subtitle = st.premium.trialSub.format(monthlyPrice()),
+                    button = st.premium.trialBtn,
+                    onStart = { activity?.let { premiumVm.purchase(it, PlanType.MONTHLY) } },
+                    tc = tc,
+                )
+                Spacer(Modifier.height(16.dp))
+            }
+
             Text(
                 st.premium.choosePlan,
                 color = tc.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold,
@@ -190,16 +210,6 @@ fun PremiumScreen(premiumVm: PremiumViewModel) {
                 )
 
                 // ── Lifetime ──────────────────────────────────────────────────
-                PlanCard(
-                    selected  = selectedPlan == PlanType.LIFETIME,
-                    badge     = null,
-                    planName  = st.premium.planLifetimeName,
-                    priceMain = lifetimePrice(),
-                    priceSub  = st.premium.planLifetimePer,
-                    extraNote = st.premium.planLifetimeNote,
-                    onClick   = { selectedPlan = PlanType.LIFETIME },
-                    tc        = tc,
-                )
             }
 
             Spacer(Modifier.height(20.dp))
@@ -239,7 +249,7 @@ fun PremiumScreen(premiumVm: PremiumViewModel) {
                 else -> when (selectedPlan) {
                     PlanType.MONTHLY  -> st.premium.btnSubscribeMonthly.format(monthlyPrice())
                     PlanType.YEARLY   -> st.premium.btnSubscribeYearly.format(yearlyPrice())
-                    PlanType.LIFETIME -> st.premium.btnBuyLifetime.format(lifetimePrice())
+                    PlanType.LIFETIME -> st.premium.btnSubscribeMonthly.format(monthlyPrice())
                 }
             }
 
@@ -283,7 +293,7 @@ fun PremiumScreen(premiumVm: PremiumViewModel) {
             // Fine-print note depending on selected plan
             val note = when (selectedPlan) {
                 PlanType.MONTHLY, PlanType.YEARLY -> st.premium.subRenewNote
-                PlanType.LIFETIME                 -> st.premium.oneTimeNote
+                PlanType.LIFETIME                 -> st.premium.subRenewNote
             }
             Text(note, color = tc.muted, fontSize = 11.sp, textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 32.dp))
@@ -354,6 +364,50 @@ private fun CreditPriceChip(label: String, cost: Int, modifier: Modifier = Modif
     ) {
         Text(label, color = tc.muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
         Text("$cost", color = tc.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun FreeTrialCard(
+    title: String,
+    subtitle: String,
+    button: String,
+    onStart: () -> Unit,
+    tc: ThemeColors,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+        colors = CardDefaults.cardColors(containerColor = Gold.copy(alpha = 0.12f)),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, Gold.copy(alpha = 0.35f)),
+    ) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .background(Gold.copy(alpha = 0.18f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.AutoAwesome, null, tint = Gold, modifier = Modifier.size(23.dp))
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(title, color = tc.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(subtitle, color = tc.muted, fontSize = 12.sp)
+                }
+            }
+            Button(
+                onClick = onStart,
+                modifier = Modifier.fillMaxWidth().height(46.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Gold,
+                    contentColor = Color(0xFF1A1200),
+                ),
+            ) {
+                Text(button, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+            }
+        }
     }
 }
 
@@ -523,7 +577,7 @@ private fun buildYearlyNote(
     perMonthLabel : String,
 ): String? {
     val phase = details?.subscriptionOfferDetails
-        ?.firstOrNull()?.pricingPhases?.pricingPhaseList?.firstOrNull()
+        ?.firstOrNull()?.pricingPhases?.pricingPhaseList?.recurringPhase()
         ?: return null
     // micros → currency units  (1_000_000 micros = 1 unit)
     val yearlyMicros   = phase.priceAmountMicros

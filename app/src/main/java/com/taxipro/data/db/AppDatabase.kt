@@ -5,7 +5,7 @@ import androidx.room.*
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [Ride::class, Tariff::class, Shift::class, TariffExpense::class, Zone::class, ZoneWaitSession::class, ShiftPauseSession::class], version = 18, exportSchema = false)
+@Database(entities = [Ride::class, Tariff::class, Shift::class, TariffExpense::class, Zone::class, ZoneWaitSession::class, ShiftPauseSession::class], version = 20, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun rideDao(): RideDao
     abstract fun tariffDao(): TariffDao
@@ -130,10 +130,38 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_18_19 = object : Migration(18, 19) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_rides_startTime ON rides(startTime)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_rides_date_startTime ON rides(date, startTime)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_rides_shiftId_startTime ON rides(shiftId, startTime)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_shifts_startTime ON shifts(startTime)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_zone_wait_sessions_shiftId_startTime ON zone_wait_sessions(shiftId, startTime)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_shift_pause_sessions_shiftId_startTime ON shift_pause_sessions(shiftId, startTime)")
+            }
+        }
+
+        private val MIGRATION_19_20 = object : Migration(19, 20) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP INDEX IF EXISTS index_rides_startTime")
+                db.execSQL("DROP INDEX IF EXISTS index_rides_date_startTime")
+                db.execSQL("DROP INDEX IF EXISTS index_rides_shiftId_startTime")
+                db.execSQL("DROP INDEX IF EXISTS index_shifts_startTime")
+                db.execSQL("DROP INDEX IF EXISTS index_zone_wait_sessions_shiftId_startTime")
+                db.execSQL("DROP INDEX IF EXISTS index_shift_pause_sessions_shiftId_startTime")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_rides_startTime ON rides(startTime)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_rides_date_startTime ON rides(date, startTime)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_rides_shiftId_startTime ON rides(shiftId, startTime)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_shifts_startTime ON shifts(startTime)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_zone_wait_sessions_shiftId_startTime ON zone_wait_sessions(shiftId, startTime)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_shift_pause_sessions_shiftId_startTime ON shift_pause_sessions(shiftId, startTime)")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase =
             INSTANCE ?: synchronized(this) {
                 Room.databaseBuilder(context, AppDatabase::class.java, "taxipro.db")
-                    .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18)
+                    .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

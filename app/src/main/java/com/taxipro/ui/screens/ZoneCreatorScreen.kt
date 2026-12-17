@@ -1,9 +1,6 @@
 package com.taxipro.ui.screens
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,11 +15,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -31,11 +24,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import com.google.android.gms.maps.CameraUpdateFactory
-import com.google.android.gms.maps.model.CameraPosition
-import com.google.android.gms.maps.model.LatLng
-import com.google.android.gms.maps.model.LatLngBounds
-import com.google.maps.android.compose.*
+import org.maplibre.android.geometry.LatLng
 import com.taxipro.data.db.Zone
 import com.taxipro.data.db.ZONE_PALETTE
 import com.taxipro.data.db.parseZonePoints
@@ -54,8 +43,9 @@ fun ZoneCreatorScreen(
     val tc       = LocalThemeColors.current
     val st       = LocalStrings.current
     val settings = LocalSettings.current
+    val isBg     = settings.language == com.taxipro.data.db.AppLanguage.BG
 
-    val allZones by rideVm.allZones.collectAsState(initial = emptyList())
+    val allZones by rideVm.allZones.collectAsStateWithLifecycle(initialValue = emptyList())
     val otherZones = remember(allZones, existingZone) {
         if (existingZone != null) allZones.filter { it.id != existingZone.id } else allZones
     }
@@ -66,46 +56,26 @@ fun ZoneCreatorScreen(
     var showMainZoneHelp by remember { mutableStateOf(false) }
     var showSubZoneHelp by remember { mutableStateOf(false) }
     var showParentMenu by remember { mutableStateOf(false) }
-
-    // ── MarkerState list — each entry is one draggable corner ───────
-    val markerStates = remember {
-        mutableStateListOf<MarkerState>().also { list ->
-            existingZone?.let {
-                parseZonePoints(it.pointsJson).forEach { pt -> list.add(MarkerState(pt)) }
+    val zonePoints = remember {
+        mutableStateListOf<LatLng>().also { list ->
+            existingZone?.let { zone ->
+                parseZonePoints(zone.pointsJson).forEach { point -> list.add(point) }
             }
         }
     }
-
-    // ── Color ────────────────────────────────────────────────────────
-    var colorArgb    by remember { mutableIntStateOf(existingZone?.color ?: ZONE_PALETTE[0]) }
+    var selectedPointIndex by remember { mutableIntStateOf(-1) }
+    var colorArgb by remember { mutableIntStateOf(existingZone?.color ?: ZONE_PALETTE[0]) }
     var colorAutoSet by remember { mutableStateOf(existingZone != null) }
     var showColorPicker by remember { mutableStateOf(false) }
 
     LaunchedEffect(allZones.size) {
         if (!colorAutoSet && existingZone == null) {
-            colorArgb    = ZONE_PALETTE[allZones.size % ZONE_PALETTE.size]
+            colorArgb = ZONE_PALETTE[allZones.size % ZONE_PALETTE.size]
             colorAutoSet = true
         }
     }
 
     val polyColor = Color(colorArgb)
-
-    // ── Drag indicator animation ─────────────────────────────────────
-    var draggingIdx by remember { mutableIntStateOf(-1) }
-    val sweepAngle  = remember { Animatable(0f) }
-
-    LaunchedEffect(draggingIdx) {
-        if (draggingIdx >= 0) {
-            sweepAngle.snapTo(0f)
-            sweepAngle.animateTo(
-                targetValue   = 360f,
-                animationSpec = tween(durationMillis = 1000, easing = LinearEasing),
-            )
-        } else {
-            sweepAngle.snapTo(0f)
-        }
-    }
-
     // ── Blocked-point toast (auto-clears after 3 s) ──────────────────
     var blockedByZone by remember { mutableStateOf("") }
     LaunchedEffect(blockedByZone) {
@@ -121,14 +91,14 @@ fun ZoneCreatorScreen(
         otherZones.any { it.name.trim().equals(zoneName.trim(), ignoreCase = true) }
 
     // Overlap check: inline so drag position changes are reflected immediately
-    val pts = markerStates.map { it.position }
+    val pts = zonePoints.toList()
     val selectedParentZone = otherZones.firstOrNull { it.id == parentZoneId }
     val parentPts = selectedParentZone?.let { parseZonePoints(it.pointsJson) }.orEmpty()
     val subZoneOutsideParent = isSubZone && parentPts.size >= 3 && pts.any { pt ->
         !pointInPolygon(pt.latitude, pt.longitude, parentPts)
     }
 
-    val canSave = markerStates.size >= 3 && zoneName.isNotBlank() && !isDuplicateName &&
+    val canSave = zonePoints.size >= 3 && zoneName.isNotBlank() && !isDuplicateName &&
         (!isSubZone || parentZoneId > 0L)
 
     val overlappingNames = if (pts.size < 3) emptyList()
@@ -141,143 +111,67 @@ fun ZoneCreatorScreen(
     }.map { it.name }
 
     // ── Camera ───────────────────────────────────────────────────────
-    val cameraState = rememberCameraPositionState {
-        val center = existingZone?.let {
-            val p = parseZonePoints(it.pointsJson)
-            if (p.isNotEmpty()) LatLng(p.map { v -> v.latitude }.average(),
-                                       p.map { v -> v.longitude }.average())
-            else null
-        }
-        position = CameraPosition.fromLatLngZoom(center ?: LatLng(42.1500, 24.7500), 12f)
+    val mapCenter = remember(existingZone) {
+        existingZone?.let { zone ->
+            val p = parseZonePoints(zone.pointsJson)
+            if (p.isNotEmpty()) p.map { it.latitude }.average() to p.map { it.longitude }.average() else null
+        } ?: (42.1500 to 24.7500)
     }
-    LaunchedEffect(existingZone) {
-        if (existingZone != null) {
-            val p = parseZonePoints(existingZone.pointsJson)
-            if (p.size >= 2) {
-                val b = LatLngBounds.Builder().also { b -> p.forEach { b.include(it) } }.build()
-                cameraState.animate(CameraUpdateFactory.newLatLngBounds(b, 80))
-            }
-        }
-    }
-
     // ── UI ───────────────────────────────────────────────────────────
     Box(Modifier.fillMaxSize()) {
 
-        GoogleMap(
-            modifier            = Modifier.fillMaxSize(),
-            cameraPositionState = cameraState,
-            uiSettings          = MapUiSettings(
-                zoomControlsEnabled     = true,
-                myLocationButtonEnabled = false,
+        MapLibreRouteMap(
+            modifier = Modifier.fillMaxSize(),
+            polygons = otherZones.mapNotNull { zone ->
+                val rPts = parseZonePoints(zone.pointsJson)
+                if (rPts.size < 3) null else MapLibrePolygonShape(
+                    points = rPts.map { it.latitude to it.longitude },
+                    fillColor = Color(zone.color),
+                    strokeColor = Color(zone.color),
+                    fillOpacity = if (zone.parentZoneId > 0L) 0.23f else 0.15f,
+                    strokeOpacity = if (zone.parentZoneId > 0L) 0.78f else 0.55f,
+                    strokeWidth = if (zone.parentZoneId > 0L) 4f else 3f,
+                )
+            } + listOfNotNull(
+                if (zonePoints.size < 3) null else MapLibrePolygonShape(
+                    points = zonePoints.map { it.latitude to it.longitude },
+                    fillColor = polyColor,
+                    strokeColor = polyColor,
+                    fillOpacity = 0.25f,
+                    strokeWidth = 5f,
+                )
             ),
-            onMapClick = { latLng ->
-                if (settings.blockZoneOverlapPoints) {
+            routes = if (zonePoints.size == 2) {
+                listOf(zonePoints.map { it.latitude to it.longitude })
+            } else {
+                emptyList()
+            },
+            routeColors = listOf(polyColor),
+            markers = zonePoints.mapIndexed { idx, point ->
+                MapLibreMarkerPoint(
+                    lat = point.latitude,
+                    lng = point.longitude,
+                    color = if (idx == selectedPointIndex) tc.accent else polyColor,
+                    radius = if (idx == selectedPointIndex) 9f else 7f,
+                )
+            },
+            fallbackCenter = zonePoints.firstOrNull()?.let { it.latitude to it.longitude } ?: mapCenter,
+            fallbackZoom = 12.0,
+            onMapClick = { lat, lng ->
+                val latLng = LatLng(lat, lng)
+                if (selectedPointIndex in zonePoints.indices) {
+                    zonePoints[selectedPointIndex] = latLng
+                } else if (settings.blockZoneOverlapPoints) {
                     val blocking = otherZones.firstOrNull { zone ->
                         if (isSubZone && zone.id == parentZoneId) return@firstOrNull false
-                        pointInPolygon(latLng.latitude, latLng.longitude,
-                            parseZonePoints(zone.pointsJson))
+                        pointInPolygon(latLng.latitude, latLng.longitude, parseZonePoints(zone.pointsJson))
                     }
-                    if (blocking != null) blockedByZone = blocking.name
-                    else markerStates.add(MarkerState(latLng))
+                    if (blocking != null) blockedByZone = blocking.name else zonePoints.add(latLng)
                 } else {
-                    markerStates.add(MarkerState(latLng))
+                    zonePoints.add(latLng)
                 }
             },
-        ) {
-            // Reference zones (faded)
-            otherZones.forEach { zone ->
-                val rPts = remember(zone.pointsJson) { parseZonePoints(zone.pointsJson) }
-                if (rPts.size >= 3) {
-                    Polygon(
-                        points      = rPts,
-                        fillColor   = Color(zone.color).copy(alpha = if (zone.parentZoneId > 0L) 0.23f else 0.15f),
-                        strokeColor = Color(zone.color).copy(alpha = if (zone.parentZoneId > 0L) 0.78f else 0.55f),
-                        strokeWidth = if (zone.parentZoneId > 0L) 4f else 3f,
-                        clickable   = false,
-                    )
-                }
-            }
-
-            // Current zone polygon / polyline
-            val livePts = markerStates.map { it.position }
-            when {
-                livePts.size >= 3 -> Polygon(
-                    points      = livePts,
-                    fillColor   = polyColor.copy(alpha = 0.25f),
-                    strokeColor = polyColor,
-                    strokeWidth = 5f,
-                    clickable   = false,
-                )
-                livePts.size == 2 -> Polyline(
-                    points    = livePts,
-                    color     = polyColor,
-                    width     = 5f,
-                    clickable = false,
-                )
-            }
-
-            // Draggable numbered markers
-            // DragState is observed via MarkerState.dragState (Maps Compose 6.x API)
-            markerStates.forEachIndexed { idx, ms ->
-                key(ms) {
-                    LaunchedEffect(ms.dragState) {
-                        when (ms.dragState) {
-                            DragState.START -> draggingIdx = idx
-                            DragState.END   -> if (draggingIdx == idx) draggingIdx = -1
-                            else            -> {}
-                        }
-                    }
-                    Marker(
-                        state     = ms,
-                        draggable = true,
-                        icon      = createLabeledMarker(colorArgb, "${idx + 1}"),
-                        title     = "${idx + 1}",
-                    )
-                }
-            }
-        }
-
-        // ── Drag arc overlay ─────────────────────────────────────────
-        val sweep = sweepAngle.value  // read in composable scope → per-frame recomposition
-        if (draggingIdx >= 0 && draggingIdx < markerStates.size) {
-            val dragLatLng  = markerStates[draggingIdx].position
-            val screenPoint = cameraState.projection?.toScreenLocation(dragLatLng)
-            if (screenPoint != null) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val cx        = screenPoint.x.toFloat()
-                    val cy        = screenPoint.y.toFloat()
-                    val arcRadius = 36.dp.toPx()
-                    val stroke    = 5.dp.toPx()
-
-                    // Track (faint ring)
-                    drawCircle(
-                        color  = polyColor.copy(alpha = 0.20f),
-                        radius = arcRadius,
-                        center = Offset(cx, cy),
-                        style  = Stroke(width = stroke),
-                    )
-                    // Sweeping arc — top center (-90°), clockwise
-                    if (sweep > 0f) {
-                        drawArc(
-                            color      = polyColor.copy(alpha = 0.90f),
-                            startAngle = -90f,
-                            sweepAngle = sweep,
-                            useCenter  = false,
-                            topLeft    = Offset(cx - arcRadius, cy - arcRadius),
-                            size       = Size(arcRadius * 2, arcRadius * 2),
-                            style      = Stroke(width = stroke, cap = StrokeCap.Round),
-                        )
-                    }
-                    // Center dot
-                    drawCircle(
-                        color  = polyColor.copy(alpha = 0.70f),
-                        radius = 5.dp.toPx(),
-                        center = Offset(cx, cy),
-                    )
-                }
-            }
-        }
-
+        )
         // ── Top overlay ──────────────────────────────────────────────
         Column(
             Modifier
@@ -339,7 +233,7 @@ fun ZoneCreatorScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 ZoneTypeChip(
-                    label = "Основна зона",
+                    label = if (isBg) "Основна зона" else "Main zone",
                     selected = !isSubZone,
                     onHelp = { showMainZoneHelp = true },
                     modifier = Modifier.weight(1f),
@@ -348,7 +242,7 @@ fun ZoneCreatorScreen(
                     parentZoneId = 0L
                 }
                 ZoneTypeChip(
-                    label = "Подзона",
+                    label = if (isBg) "Подзона" else "Subzone",
                     selected = isSubZone,
                     onHelp = { showSubZoneHelp = true },
                     modifier = Modifier.weight(1f),
@@ -366,7 +260,7 @@ fun ZoneCreatorScreen(
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = tc.accent),
                     ) {
                         Text(
-                            selectedParentZone?.name ?: "Избери основна зона",
+                            selectedParentZone?.name ?: if (isBg) "Избери основна зона" else "Select main zone",
                             modifier = Modifier.weight(1f),
                             textAlign = TextAlign.Start,
                             maxLines = 1,
@@ -393,19 +287,25 @@ fun ZoneCreatorScreen(
 
             // Instruction / corner count
             Text(
-                if (markerStates.size < 3)
-                    st.zones.tapCornerInstruction.format(markerStates.size + 1, 3)
+                if (zonePoints.size < 3)
+                    st.zones.tapCornerInstruction.format(zonePoints.size + 1, 3)
                 else
-                    "✓ ${markerStates.size} ${st.zones.cornerCountLabel}",
-                color    = if (markerStates.size >= 3) tc.green else tc.accent,
+                    "OK ${zonePoints.size} ${st.zones.cornerCountLabel}",
+                color    = if (zonePoints.size >= 3) tc.green else tc.accent,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
             )
 
             // Drag hint
-            if (markerStates.isNotEmpty()) {
+            if (zonePoints.isNotEmpty()) {
                 Text(
-                    st.zones.dragMarkerHint,
+                    if (selectedPointIndex in zonePoints.indices) {
+                        if (isBg) "РўРѕС‡РєР° ${selectedPointIndex + 1}: РЅР°С‚РёСЃРЅРё РЅР° РєР°СЂС‚Р°С‚Р° Р·Р° РґР° СЏ РїСЂРµРјРµСЃС‚РёС€"
+                        else "Point ${selectedPointIndex + 1}: tap the map to move it"
+                    } else {
+                        if (isBg) "РР·Р±РµСЂРё С‚РѕС‡РєР° РѕС‚РґРѕР»Сѓ Р·Р° РїСЂРµРјРµСЃС‚РІР°РЅРµ"
+                        else "Select a point below to move it"
+                    },
                     color    = tc.muted,
                     fontSize = 11.sp,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 1.dp)
@@ -414,7 +314,7 @@ fun ZoneCreatorScreen(
 
             // Blocked-point toast
             if (blockedByZone.isNotEmpty()) {
-                val msg = "🚫 ${st.prefs.blockOverlapSub.substringBefore('.')} \"$blockedByZone\""
+                val msg = "${if (isBg) "Блокирано" else "Blocked"}: ${st.prefs.blockOverlapSub.substringBefore('.')} \"$blockedByZone\""
                 Text(msg, color = tc.red, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp))
             }
@@ -422,7 +322,7 @@ fun ZoneCreatorScreen(
             // Polygon overlap warning
             if (overlappingNames.isNotEmpty()) {
                 Text(
-                    "⚠ ${st.zones.zoneOverlapWarning}: ${overlappingNames.joinToString(", ")}",
+                    "${if (isBg) "Внимание" else "Warning"}: ${st.zones.zoneOverlapWarning}: ${overlappingNames.joinToString(", ")}",
                     color = Color(0xFFFF9A3C), fontSize = 11.sp,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
                 )
@@ -430,7 +330,8 @@ fun ZoneCreatorScreen(
 
             if (subZoneOutsideParent) {
                 Text(
-                    "⚠ Някоя точка на подзоната е извън избраната основна зона.",
+                    if (isBg) "Внимание: Някои точки на подзоната са извън избраната основна зона."
+                    else "Warning: Some subzone points are outside the selected main zone.",
                     color = Color(0xFFFF9A3C), fontSize = 11.sp,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
                 )
@@ -439,12 +340,37 @@ fun ZoneCreatorScreen(
             // Duplicate name warning
             if (isDuplicateName) {
                 Text(
-                    "🚫 ${st.prefs.blockDupNameSub}",
+                    "${if (isBg) "Блокирано" else "Blocked"}: ${st.prefs.blockDupNameSub}",
                     color = tc.red, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
                 )
             }
 
+            if (zonePoints.isNotEmpty()) {
+                LazyRow(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(zonePoints.size) { idx ->
+                        val selected = idx == selectedPointIndex
+                        AssistChip(
+                            onClick = { selectedPointIndex = if (selected) -1 else idx },
+                            label = { Text("${idx + 1}") },
+                            leadingIcon = {
+                                Box(
+                                    Modifier
+                                        .size(8.dp)
+                                        .background(if (selected) tc.accent else polyColor, CircleShape)
+                                )
+                            },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = if (selected) tc.accent.copy(alpha = 0.18f) else tc.card,
+                                labelColor = if (selected) tc.accent else tc.textPrimary,
+                            ),
+                        )
+                    }
+                }
+            }
             // Undo + Save
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
@@ -452,21 +378,26 @@ fun ZoneCreatorScreen(
                 verticalAlignment     = Alignment.CenterVertically,
             ) {
                 OutlinedButton(
-                    onClick  = { if (markerStates.isNotEmpty()) markerStates.removeAt(markerStates.size - 1) },
-                    enabled  = markerStates.isNotEmpty(),
+                    onClick  = {
+                        if (zonePoints.isNotEmpty()) {
+                            zonePoints.removeAt(zonePoints.size - 1)
+                            if (selectedPointIndex >= zonePoints.size) selectedPointIndex = -1
+                        }
+                    },
+                    enabled  = zonePoints.isNotEmpty(),
                     modifier = Modifier.weight(1f),
                     colors   = ButtonDefaults.outlinedButtonColors(contentColor = tc.muted),
                     shape    = RoundedCornerShape(12.dp),
                 ) {
                     Icon(Icons.Default.Undo, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Undo")
+                    Text(if (isBg) "Назад" else "Undo")
                 }
 
                 Button(
                     onClick = {
                         if (!canSave) return@Button
-                        val savePoints = markerStates.map { it.position }
+                        val savePoints = zonePoints.toList()
                         if (existingZone != null) {
                             rideVm.updateZone(existingZone.copy(
                                 name       = zoneName.trim(),
@@ -589,15 +520,21 @@ fun ZoneCreatorScreen(
 
         if (showMainZoneHelp) {
             ZoneTypeHelpDialog(
-                title = "Основна зона",
-                text = "Голяма зона или район. Курсовете в нея се броят към общата статистика на тази зона, включително ако попадат и в нейна подзона.",
+                title = if (isBg) "Основна зона" else "Main zone",
+                text = if (isBg)
+                    "Голяма зона или район. Курсовете в нея се броят към общата статистика на тази зона, включително ако попадат и в нейна подзона."
+                else
+                    "A larger zone or district. Rides inside it count toward this zone's overall statistics, including rides that also fall inside one of its subzones.",
                 onDismiss = { showMainZoneHelp = false },
             )
         }
         if (showSubZoneHelp) {
             ZoneTypeHelpDialog(
-                title = "Подзона",
-                text = "По-малка зона вътре в основна зона. Курсът се брои и към основната зона, и отделно към подзоната, за по-точна статистика.",
+                title = if (isBg) "Подзона" else "Subzone",
+                text = if (isBg)
+                    "По-малка зона вътре в основна зона. Курсът се брои и към основната зона, и отделно към подзоната, за по-точна статистика."
+                else
+                    "A smaller zone inside a main zone. A ride counts toward both the main zone and the subzone, giving more detailed statistics.",
                 onDismiss = { showSubZoneHelp = false },
             )
         }

@@ -203,6 +203,15 @@ class GpsTrackingService : Service() {
     }
 
     private fun startTracking(intent: Intent) {
+        val shiftId = intent.getLongExtra("shiftId", activeShiftId)
+        if (shiftId > 0L) {
+            isShiftTracking = true
+            isShiftPaused = false
+            activeShiftId = shiftId
+            shiftTotalKm = maxOf(shiftTotalKm, intent.getDoubleExtra("existingShiftKm", shiftTotalKm))
+            shiftLastGoodLoc = null
+            refreshZones()
+        }
         closeActiveZoneWait(System.currentTimeMillis())
         settings = AppSettings(
             startFee              = intent.getDoubleExtra("startFee", 1.50),

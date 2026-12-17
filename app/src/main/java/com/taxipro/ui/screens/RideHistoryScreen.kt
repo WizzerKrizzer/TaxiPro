@@ -1,5 +1,6 @@
 package com.taxipro.ui.screens
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
@@ -10,6 +11,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -26,13 +29,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.google.android.gms.maps.CameraUpdateFactory
-import com.google.android.gms.maps.model.BitmapDescriptor
-import com.google.android.gms.maps.model.BitmapDescriptorFactory
-import com.google.android.gms.maps.model.CameraPosition
-import com.google.android.gms.maps.model.LatLng
-import com.google.android.gms.maps.model.LatLngBounds
-import com.google.maps.android.compose.*
+import android.util.LruCache
+import org.maplibre.android.geometry.LatLng
 import com.taxipro.data.db.Ride
 import com.taxipro.data.db.Zone
 import com.taxipro.data.db.formatPrice
@@ -75,8 +73,8 @@ private fun rideHistoryZoneRoute(
 @Composable
 fun RideHistoryScreen(vm: RideViewModel) {
     val tc           = LocalThemeColors.current
-    val allRidesOrNull by vm.allRides.collectAsState(initial = null)
-    val allZones     by vm.allZones.collectAsState(initial = emptyList())
+    val allRidesOrNull by vm.allRides.collectAsStateWithLifecycle(initialValue = null)
+    val allZones     by vm.allZones.collectAsStateWithLifecycle(initialValue = emptyList())
     val st           = LocalStrings.current
     val filterText   = currentFilterUiText()
     val allRides     = allRidesOrNull ?: emptyList()
@@ -114,7 +112,7 @@ fun RideHistoryScreen(vm: RideViewModel) {
 
     var displayed by remember { mutableStateOf<List<Ride>>(emptyList()) }
     var isFiltering by remember { mutableStateOf(false) }
-    var visibleRideCount by remember { mutableIntStateOf(40) }
+    var visibleRideCount by remember { mutableIntStateOf(20) }
 
     LaunchedEffect(
         allRides, allZones, filterFromMs, filterToMs, fromZoneName, toZoneName,
@@ -122,7 +120,7 @@ fun RideHistoryScreen(vm: RideViewModel) {
         sortBy, sortAsc,
     ) {
         isFiltering = true
-        visibleRideCount = 40
+        visibleRideCount = 20
         displayed = withContext(Dispatchers.Default) {
             val filtered = allRides.filter { ride ->
                 val inPeriod = filterFromMs == null || filterToMs == null ||
@@ -155,154 +153,152 @@ fun RideHistoryScreen(vm: RideViewModel) {
         isFiltering = false
     }
 
-    Column(
-        Modifier
+    var expandedId by remember { mutableStateOf<Long?>(null) }
+    var pendingDelete by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var editRouteRide by remember { mutableStateOf<Ride?>(null) }
+    var editTipFareRide by remember { mutableStateOf<Ride?>(null) }
+    var mapPreviewRide by remember { mutableStateOf<Ride?>(null) }
+
+    LazyColumn(
+        modifier = Modifier
             .fillMaxSize()
-            .background(tc.background)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp)
+            .background(tc.background),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Spacer(Modifier.height(16.dp))
-        Text(st.history.historyTitle, color = tc.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
-
-        // ── Period filter ────────────────────────────────────
-        PeriodFilterRow(
-            onRangeChanged = { f, t -> filterFromMs = f; filterToMs = t },
-            initialPeriod = ActivePeriod.TODAY,
-        )
-
-        RideHistoryAdvancedFilters(
-            zones = allZones,
-            outsideLabel = st.zones.outsideZones,
-            fromZoneName = fromZoneName,
-            toZoneName = toZoneName,
-            kmText = kmFilterText,
-            fareText = fareFilterText,
-            durationText = durationFilterText,
-            kmIsMin = kmFilterIsMin,
-            fareIsMin = fareFilterIsMin,
-            durationIsMin = durationFilterIsMin,
-            onFromSelected = { fromZoneName = it },
-            onToSelected = { toZoneName = it },
-            onKmChange = { kmFilterText = it },
-            onFareChange = { fareFilterText = it },
-            onDurationChange = { durationFilterText = it },
-            onToggleKmMode = {
-                kmFilterIsMin = !kmFilterIsMin
-                appliedKmFilterIsMin = kmFilterIsMin
-                if (kmFilterText.isNotBlank()) appliedKmFilterText = kmFilterText
-            },
-            onToggleFareMode = {
-                fareFilterIsMin = !fareFilterIsMin
-                appliedFareFilterIsMin = fareFilterIsMin
-                if (fareFilterText.isNotBlank()) appliedFareFilterText = fareFilterText
-            },
-            onToggleDurationMode = {
-                durationFilterIsMin = !durationFilterIsMin
-                appliedDurationFilterIsMin = durationFilterIsMin
-                if (durationFilterText.isNotBlank()) appliedDurationFilterText = durationFilterText
-            },
-            onApplyKm = {
-                appliedKmFilterText = kmFilterText
-                appliedKmFilterIsMin = kmFilterIsMin
-            },
-            onApplyFare = {
-                appliedFareFilterText = fareFilterText
-                appliedFareFilterIsMin = fareFilterIsMin
-            },
-            onApplyDuration = {
-                appliedDurationFilterText = durationFilterText
-                appliedDurationFilterIsMin = durationFilterIsMin
-            },
-            onClear = {
-                fromZoneName = null
-                toZoneName = null
-                kmFilterText = ""
-                fareFilterText = ""
-                durationFilterText = ""
-                kmFilterIsMin = true
-                fareFilterIsMin = true
-                durationFilterIsMin = true
-                appliedKmFilterText = ""
-                appliedFareFilterText = ""
-                appliedDurationFilterText = ""
-                appliedKmFilterIsMin = true
-                appliedFareFilterIsMin = true
-                appliedDurationFilterIsMin = true
-            },
-        )
-
-        RideHistorySortRow(
-            selected = sortBy,
-            ascending = sortAsc,
-            onSelected = { sortBy = it },
-            onToggleDirection = { sortAsc = !sortAsc },
-        )
-
-        Row(
-            Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
-            horizontalArrangement = Arrangement.End,
-        ) {
-            Text("${displayed.size} ${st.ridesLabel}", color = tc.muted, fontSize = 12.sp)
+        item {
+            Text(st.history.historyTitle, color = tc.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         }
-        Spacer(Modifier.height(4.dp))
-
-        // ── Ride list ────────────────────────────────────────
-        var expandedId    by remember { mutableStateOf<Long?>(null) }
-        var pendingDelete by remember { mutableStateOf<(() -> Unit)?>(null) }
-        var editRouteRide by remember { mutableStateOf<Ride?>(null) }
-        var editTipFareRide by remember { mutableStateOf<Ride?>(null) }
-        var mapPreviewRide by remember { mutableStateOf<Ride?>(null) }
+        item {
+            PeriodFilterRow(
+                onRangeChanged = { f, t -> filterFromMs = f; filterToMs = t },
+                initialPeriod = ActivePeriod.TODAY,
+            )
+        }
+        item {
+            RideHistoryAdvancedFilters(
+                zones = allZones,
+                outsideLabel = st.zones.outsideZones,
+                fromZoneName = fromZoneName,
+                toZoneName = toZoneName,
+                kmText = kmFilterText,
+                fareText = fareFilterText,
+                durationText = durationFilterText,
+                kmIsMin = kmFilterIsMin,
+                fareIsMin = fareFilterIsMin,
+                durationIsMin = durationFilterIsMin,
+                onFromSelected = { fromZoneName = it },
+                onToSelected = { toZoneName = it },
+                onKmChange = { kmFilterText = it },
+                onFareChange = { fareFilterText = it },
+                onDurationChange = { durationFilterText = it },
+                onToggleKmMode = {
+                    kmFilterIsMin = !kmFilterIsMin
+                    appliedKmFilterIsMin = kmFilterIsMin
+                    if (kmFilterText.isNotBlank()) appliedKmFilterText = kmFilterText
+                },
+                onToggleFareMode = {
+                    fareFilterIsMin = !fareFilterIsMin
+                    appliedFareFilterIsMin = fareFilterIsMin
+                    if (fareFilterText.isNotBlank()) appliedFareFilterText = fareFilterText
+                },
+                onToggleDurationMode = {
+                    durationFilterIsMin = !durationFilterIsMin
+                    appliedDurationFilterIsMin = durationFilterIsMin
+                    if (durationFilterText.isNotBlank()) appliedDurationFilterText = durationFilterText
+                },
+                onApplyKm = {
+                    appliedKmFilterText = kmFilterText
+                    appliedKmFilterIsMin = kmFilterIsMin
+                },
+                onApplyFare = {
+                    appliedFareFilterText = fareFilterText
+                    appliedFareFilterIsMin = fareFilterIsMin
+                },
+                onApplyDuration = {
+                    appliedDurationFilterText = durationFilterText
+                    appliedDurationFilterIsMin = durationFilterIsMin
+                },
+                onClear = {
+                    fromZoneName = null
+                    toZoneName = null
+                    kmFilterText = ""
+                    fareFilterText = ""
+                    durationFilterText = ""
+                    kmFilterIsMin = true
+                    fareFilterIsMin = true
+                    durationFilterIsMin = true
+                    appliedKmFilterText = ""
+                    appliedFareFilterText = ""
+                    appliedDurationFilterText = ""
+                    appliedKmFilterIsMin = true
+                    appliedFareFilterIsMin = true
+                    appliedDurationFilterIsMin = true
+                },
+            )
+        }
+        item {
+            RideHistorySortRow(
+                selected = sortBy,
+                ascending = sortAsc,
+                onSelected = { sortBy = it },
+                onToggleDirection = { sortAsc = !sortAsc },
+            )
+        }
+        item {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                Text("${displayed.size} ${st.ridesLabel}", color = tc.muted, fontSize = 12.sp)
+            }
+        }
 
         if (isLoading || isFiltering) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = if (displayed.isEmpty()) 28.dp else 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+            item {
+                Box(
+                    Modifier.fillMaxWidth().padding(vertical = if (displayed.isEmpty()) 28.dp else 8.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    CircularProgressIndicator(color = tc.accent, modifier = Modifier.size(28.dp))
-                    Text(st.loadingLabel, color = tc.muted, fontSize = 13.sp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator(color = tc.accent, modifier = Modifier.size(28.dp))
+                        Text(st.loadingLabel, color = tc.muted, fontSize = 13.sp)
+                    }
                 }
             }
         }
 
         if (!isLoading && !isFiltering && displayed.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(st.history.noRides, color = tc.muted, fontSize = 14.sp)
+            item {
+                Box(Modifier.fillMaxWidth().heightIn(min = 220.dp), contentAlignment = Alignment.Center) {
+                    Text(st.history.noRides, color = tc.muted, fontSize = 14.sp)
+                }
             }
         } else if (displayed.isNotEmpty()) {
             val visibleRides = displayed.take(visibleRideCount)
-            Column(
-                Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                visibleRides.forEach { ride ->
-                    key(ride.id) {
-                        SwipeToDeleteBox(
-                            onDeleteRequest = { pendingDelete = { vm.deleteRide(ride) } }
-                        ) {
-                            HistoryRideCard(
-                                ride          = ride,
-                                zones         = allZones,
-                                isExpanded    = expandedId == ride.id,
-                                onToggle      = { expandedId = if (expandedId == ride.id) null else ride.id },
-                                onDelete      = { pendingDelete = { vm.deleteRide(ride) } },
-                                onEditRoute   = { editRouteRide = ride },
-                                onEditTipFare = { editTipFareRide = ride },
-                                onOpenMap     = { mapPreviewRide = ride },
-                            )
-                        }
-                    }
+            items(items = visibleRides, key = { it.id }) { ride ->
+                SwipeToDeleteBox(
+                    onDeleteRequest = { pendingDelete = { vm.deleteRide(ride) } }
+                ) {
+                    HistoryRideCard(
+                        ride = ride,
+                        zones = allZones,
+                        isExpanded = expandedId == ride.id,
+                        onToggle = { expandedId = if (expandedId == ride.id) null else ride.id },
+                        onDelete = { pendingDelete = { vm.deleteRide(ride) } },
+                        onEditRoute = { editRouteRide = ride },
+                        onEditTipFare = { editTipFareRide = ride },
+                        onOpenMap = { mapPreviewRide = ride },
+                    )
                 }
-                if (visibleRideCount < displayed.size) {
+            }
+            if (visibleRideCount < displayed.size) {
+                item {
                     OutlinedButton(
-                        onClick = { visibleRideCount += 40 },
+                        onClick = { visibleRideCount += 20 },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, tc.accent),
@@ -314,51 +310,43 @@ fun RideHistoryScreen(vm: RideViewModel) {
                         )
                     }
                 }
-                Spacer(Modifier.height(80.dp))
             }
         }
-
-        pendingDelete?.let { action ->
-            DeleteConfirmDialog(
-                message   = st.history.deleteRideConfirmMsg,
-                onConfirm = { action(); pendingDelete = null },
-                onDismiss = { pendingDelete = null },
-            )
-        }
-
-        editRouteRide?.let { ride ->
-            EditRouteDialog(
-                ride      = ride,
-                vm        = vm,
-                onDismiss = { editRouteRide = null },
-            )
-        }
-
-        editTipFareRide?.let { ride ->
-            EditTipFareDialog(
-                ride      = ride,
-                onSave    = { newPrice, newTip ->
-                    vm.updateRide(ride.copy(price = newPrice, tip = newTip))
-                    editTipFareRide = null
-                },
-                onDismiss = { editTipFareRide = null },
-            )
-        }
-        mapPreviewRide?.let { ride ->
-            val points = remember(ride.id) { parseRoutePoints(ride.routePointsJson) }
-            if (points.size >= 2) {
-                RouteMapDialog(
-                    points = points,
-                    startTitle = st.history.startMarker,
-                    endTitle = st.history.endMarker,
-                    onDismiss = { mapPreviewRide = null },
-                )
-            }
-        }
+        item { Spacer(Modifier.height(80.dp)) }
     }
 
+    pendingDelete?.let { action ->
+        DeleteConfirmDialog(
+            message = st.history.deleteRideConfirmMsg,
+            onConfirm = { action(); pendingDelete = null },
+            onDismiss = { pendingDelete = null },
+        )
+    }
+    editRouteRide?.let { ride ->
+        EditRouteDialog(ride = ride, vm = vm, onDismiss = { editRouteRide = null })
+    }
+    editTipFareRide?.let { ride ->
+        EditTipFareDialog(
+            ride = ride,
+            onSave = { newPrice, newTip ->
+                vm.updateRide(ride.copy(price = newPrice, tip = newTip))
+                editTipFareRide = null
+            },
+            onDismiss = { editTipFareRide = null },
+        )
+    }
+    mapPreviewRide?.let { ride ->
+        val points = remember(ride.id) { parseRoutePoints(ride.routePointsJson) }
+        if (points.size >= 2) {
+            RouteMapDialog(
+                points = points,
+                startTitle = st.history.startMarker,
+                endTitle = st.history.endMarker,
+                onDismiss = { mapPreviewRide = null },
+            )
+        }
+    }
 }
-
 @Composable
 private fun RideHistorySortRow(
     selected: RideHistorySort,
@@ -367,15 +355,17 @@ private fun RideHistorySortRow(
     onToggleDirection: () -> Unit,
 ) {
     val tc = LocalThemeColors.current
+    val st = LocalStrings.current
     val filterText = currentFilterUiText()
     var expanded by remember { mutableStateOf(false) }
+    val sortPrefix = st.zones.sortByPickups.substringBefore(":").ifBlank { "Sort" }
     val labels = mapOf(
-        RideHistorySort.NEWEST to "Дата",
-        RideHistorySort.REVENUE to "Оборот",
-        RideHistorySort.DURATION to "Време",
-        RideHistorySort.KM to "Км",
-        RideHistorySort.WAIT to "Престой",
-        RideHistorySort.TIP to "Бакшиш",
+        RideHistorySort.NEWEST to st.todayLabel,
+        RideHistorySort.REVENUE to st.totalRevenue,
+        RideHistorySort.DURATION to st.durationField,
+        RideHistorySort.KM to st.distanceField,
+        RideHistorySort.WAIT to st.waitTimeField,
+        RideHistorySort.TIP to st.tipLabel,
     )
     Row(
         Modifier.fillMaxWidth().padding(top = 8.dp),
@@ -391,7 +381,7 @@ private fun RideHistorySortRow(
             ) {
                 Icon(Icons.Default.Sort, null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Сортирай: ${labels[selected]}", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("$sortPrefix: ${labels[selected]}", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, modifier = Modifier.background(tc.card)) {
                 labels.forEach { (sort, label) ->
@@ -787,22 +777,22 @@ private fun HistoryRideCard(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (zoneLabel.isNotEmpty()) {
-                            RideHistoryDetailRow("Зони", zoneLabel)
+                            RideHistoryDetailRow(st.zones.zonesTitle, zoneLabel)
                         }
                         if (addressRoute.isNotEmpty()) {
-                            RideHistoryDetailRow("Адрес", addressRoute)
+                            RideHistoryDetailRow("${st.fromLabel} / ${st.toLabel}", addressRoute)
                         }
                         Row(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             RideHistoryDetailChip(
-                                label = "Времетраене",
-                                value = "$durationMinutes мин",
+                                label = st.durationField,
+                                value = "$durationMinutes ${st.minAbbr}",
                                 modifier = Modifier.weight(1f),
                             )
                             RideHistoryDetailChip(
-                                label = "Общо",
+                                label = st.calc.totalLabel,
                                 value = settings.formatPrice(ride.price + ride.tip),
                                 modifier = Modifier.weight(1f),
                                 valueColor = tc.accent,
@@ -913,52 +903,20 @@ private fun RoutePreviewPlaceholder(
 
 @Composable
 private fun RouteMapSection(points: List<LatLng>, startTitle: String, endTitle: String) {
-    val tc            = LocalThemeColors.current
-    val boundsBuilder = remember(points) {
-        LatLngBounds.Builder().also { b -> points.forEach { b.include(it) } }
-    }
-    val bounds = remember(points) { boundsBuilder.build() }
-
-    val camState = rememberCameraPositionState {
-        position = CameraPosition.fromLatLngZoom(bounds.center, 13f)
-    }
-
-    LaunchedEffect(points) {
-        camState.animate(CameraUpdateFactory.newLatLngBounds(bounds, 60), durationMs = 500)
-    }
-
-    val startMarkerState = remember(points) { MarkerState(position = points.first()) }
-    val endMarkerState = remember(points) { MarkerState(position = points.last()) }
-
-    GoogleMap(
-        modifier            = Modifier
+    val tc = LocalThemeColors.current
+    MapLibreRouteMap(
+        modifier = Modifier
             .fillMaxWidth()
             .height(220.dp),
-        cameraPositionState = camState,
-        uiSettings          = MapUiSettings(
-            zoomControlsEnabled     = false,
-            myLocationButtonEnabled = false,
-            mapToolbarEnabled       = false,
+        routes = listOf(points.map { it.latitude to it.longitude }),
+        routeColors = listOf(tc.accent),
+        markers = listOfNotNull(
+            points.firstOrNull()?.let { MapLibreMarkerPoint(it.latitude, it.longitude, Color(0xFF4CAF50)) },
+            points.lastOrNull()?.let { MapLibreMarkerPoint(it.latitude, it.longitude, Color(0xFFF44336)) },
         ),
-    ) {
-        Polyline(
-            points = points,
-            color  = tc.accent,
-            width  = 14f,
-        )
-        Marker(
-            state  = startMarkerState,
-            title  = startTitle,
-            icon   = createLabeledMarker(android.graphics.Color.parseColor("#4CAF50"), "S"),
-            zIndex = 2f,
-        )
-        Marker(
-            state  = endMarkerState,
-            title  = endTitle,
-            icon   = createLabeledMarker(android.graphics.Color.parseColor("#F44336"), "E"),
-            zIndex = 2f,
-        )
-    }
+        fallbackCenter = points.firstOrNull()?.let { it.latitude to it.longitude } ?: (42.15 to 24.75),
+        fallbackZoom = 13.0,
+    )
 }
 
 // ── Swipe-to-delete container ────────────────────────────────
@@ -1163,7 +1121,11 @@ private fun EditTipFareDialog(
 }
 
 // ── Parse routePointsJson → List<LatLng> ────────────────────
+private val routePointsCache = LruCache<String, List<LatLng>>(1024)
+
 internal fun parseRoutePoints(json: String): List<LatLng> {
+    if (json.isBlank() || json == "[]") return emptyList()
+    routePointsCache.get(json)?.let { return it }
     return try {
         val arr = org.json.JSONArray(json)
         (0 until arr.length()).map { i ->
@@ -1172,6 +1134,6 @@ internal fun parseRoutePoints(json: String): List<LatLng> {
         }
     } catch (_: Exception) {
         emptyList()
-    }
+    }.also { routePointsCache.put(json, it) }
 }
 

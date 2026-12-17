@@ -2,7 +2,14 @@ package com.taxipro.data.db
 
 import androidx.room.*
 
-@Entity(tableName = "rides")
+@Entity(
+    tableName = "rides",
+    indices = [
+        Index(value = ["startTime"], name = "index_rides_startTime"),
+        Index(value = ["date", "startTime"], name = "index_rides_date_startTime"),
+        Index(value = ["shiftId", "startTime"], name = "index_rides_shiftId_startTime"),
+    ],
+)
 data class Ride(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
 

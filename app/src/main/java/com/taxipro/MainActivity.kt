@@ -1,5 +1,6 @@
 package com.taxipro
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
@@ -63,7 +64,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            val settings by settingsRepo.settings.collectAsState(initial = AppSettings())
+            val settings by settingsRepo.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
             val strings = when (settings.language) {
                 AppLanguage.BG -> BgStrings
                 AppLanguage.ES -> EsStrings
@@ -116,11 +117,11 @@ fun MainApp(vm: TrackingViewModel, settingsRepo: SettingsRepository) {
     val st = LocalStrings.current
     val tc = LocalThemeColors.current
 
-    val isPremium by premiumVm.isPremium.collectAsState(initial = false)
-    val trackingState by vm.state.collectAsState()
-    val creditsState by adsVm.creditsState.collectAsState()
-    val adsState by adsVm.adsState.collectAsState()
-    val adsConfig by adsVm.adsConfig.collectAsState()
+    val isPremium by premiumVm.isPremium.collectAsStateWithLifecycle(initialValue = false)
+    val trackingState by vm.state.collectAsStateWithLifecycle()
+    val creditsState by adsVm.creditsState.collectAsStateWithLifecycle()
+    val adsState by adsVm.adsState.collectAsStateWithLifecycle()
+    val adsConfig by adsVm.adsConfig.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
     val activity = context.findActivity()
 
@@ -146,7 +147,7 @@ fun MainApp(vm: TrackingViewModel, settingsRepo: SettingsRepository) {
         else -> selected
     }
 
-    val lastEndedShift by vm.lastEndedShift.collectAsState()
+    val lastEndedShift by vm.lastEndedShift.collectAsStateWithLifecycle()
 
     CompositionLocalProvider(
         LocalIsPremium provides isPremium,
@@ -212,7 +213,7 @@ fun MainApp(vm: TrackingViewModel, settingsRepo: SettingsRepository) {
                 "история_смени" -> ShiftHistoryScreen(rideVm)
                 "calc"          -> RouteCalculatorScreen(vm, settingsRepo)
                 "zones"         -> {
-                    val zones by rideVm.allZones.collectAsState(initial = emptyList())
+                    val zones by rideVm.allZones.collectAsStateWithLifecycle(initialValue = emptyList())
                     ZoneScreen(rideVm = rideVm, onNavigate = { selected = it })
                 }
                 "zone_creator"  -> {

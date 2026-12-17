@@ -1,5 +1,6 @@
 package com.taxipro.ui.screens
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
@@ -31,10 +32,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.google.android.gms.maps.CameraUpdateFactory
-import com.google.android.gms.maps.model.LatLng
-import com.google.android.gms.maps.model.LatLngBounds
-import com.google.maps.android.compose.*
+import android.util.LruCache
+import org.maplibre.android.geometry.LatLng
 import com.taxipro.data.db.AppSettings
 import com.taxipro.data.db.Ride
 import com.taxipro.data.db.ExpenseFrequency
@@ -76,19 +75,23 @@ private val RIDE_COLORS = listOf(
 )
 
 // -- Route JSON parser ---------------------------------------------
+private val shiftRoutePointsCache = LruCache<String, List<LatLng>>(1024)
+
 private fun parseRideRouteJson(json: String): List<LatLng> {
     if (json == "[]" || json.isBlank()) return emptyList()
+    shiftRoutePointsCache.get(json)?.let { return it }
     return Regex("""\[([+-]?\d+\.?\d*),([+-]?\d+\.?\d*)\]""")
         .findAll(json)
         .map { LatLng(it.groupValues[1].toDouble(), it.groupValues[2].toDouble()) }
         .toList()
+        .also { shiftRoutePointsCache.put(json, it) }
 }
 
-private fun formatDurationForShiftHistory(totalMs: Long): String {
+private fun formatDurationForShiftHistory(totalMs: Long, hoursAbbr: String, minAbbr: String): String {
     val totalMinutes = (totalMs / 60_000L).coerceAtLeast(0L)
     val hours = totalMinutes / 60
     val minutes = totalMinutes % 60
-    return if (hours > 0) "${hours}ч ${minutes}м" else "${minutes}м"
+    return if (hours > 0) "${hours}$hoursAbbr ${minutes}$minAbbr" else "${minutes}$minAbbr"
 }
 
 private fun startOfDay(ms: Long): Long {
@@ -179,8 +182,8 @@ fun ShiftHistoryScreen(rideVm: RideViewModel) {
     val tc        = LocalThemeColors.current
     val st        = LocalStrings.current
     val filterText = currentFilterUiText()
-    val allShifts by rideVm.allShifts.collectAsState(initial = emptyList())
-    val allRides  by rideVm.allRides.collectAsState(initial = emptyList())
+    val allShifts by rideVm.allShifts.collectAsStateWithLifecycle(initialValue = emptyList())
+    val dataCache by rideVm.dataCache.collectAsStateWithLifecycle()
     var expandedId by remember { mutableStateOf<Long?>(null) }
     var detailShiftId by remember { mutableStateOf<Long?>(null) }
     var sortBy by remember { mutableStateOf(ShiftHistorySort.NEWEST) }
@@ -207,7 +210,7 @@ fun ShiftHistoryScreen(rideVm: RideViewModel) {
     val minHours   = hoursFilter.takeIf { appliedHoursFilterIsMin }
     val maxHours   = hoursFilter.takeIf { !appliedHoursFilterIsMin }
 
-    val ridesByShift = remember(allRides) { allRides.filter { it.shiftId > 0L }.groupBy { it.shiftId } }
+    val ridesByShift = dataCache.ridesByShift
     var computedData by remember { mutableStateOf(ShiftHistoryComputedData()) }
     var isComputing by remember { mutableStateOf(false) }
 
@@ -395,8 +398,8 @@ fun ShiftHistoryScreen(rideVm: RideViewModel) {
         if (currentShift != null) {
             val prevShift = displayed.getOrNull(currentIndex - 1)
             val nextShift = displayed.getOrNull(currentIndex + 1)
-            val shiftRides = rideVm.getRidesForShift(currentShift).collectAsState(initial = emptyList()).value
-            val zones = rideVm.allZones.collectAsState(initial = emptyList()).value
+            val shiftRides = rideVm.getRidesForShift(currentShift).collectAsStateWithLifecycle(initialValue = emptyList()).value
+            val zones = rideVm.allZones.collectAsStateWithLifecycle(initialValue = emptyList()).value
             ShiftDetailDialog(
                 shift = currentShift,
                 rides = shiftRides,
@@ -418,14 +421,16 @@ private fun ShiftHistorySortRow(
     onToggleDirection: () -> Unit,
 ) {
     val tc = LocalThemeColors.current
+    val st = LocalStrings.current
     var expanded by remember { mutableStateOf(false) }
+    val sortPrefix = st.zones.sortByPickups.substringBefore(":").ifBlank { "Sort" }
     val labels = mapOf(
-        ShiftHistorySort.NEWEST to "Дата",
-        ShiftHistorySort.REVENUE to "Оборот",
-        ShiftHistorySort.DURATION to "Време",
-        ShiftHistorySort.RIDES to "Курсове",
-        ShiftHistorySort.TOTAL_KM to "Общи км",
-        ShiftHistorySort.CLIENT_KM to "Км с клиент",
+        ShiftHistorySort.NEWEST to st.todayLabel,
+        ShiftHistorySort.REVENUE to st.totalRevenue,
+        ShiftHistorySort.DURATION to st.durationField,
+        ShiftHistorySort.RIDES to st.ridesLabel,
+        ShiftHistorySort.TOTAL_KM to st.totalKm,
+        ShiftHistorySort.CLIENT_KM to st.detail.clientKmLabel,
     )
     Row(
         Modifier.fillMaxWidth().padding(top = 8.dp),
@@ -441,7 +446,7 @@ private fun ShiftHistorySortRow(
             ) {
                 Icon(Icons.Default.Sort, null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Сортирай: ${labels[selected]}", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("$sortPrefix: ${labels[selected]}", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, modifier = Modifier.background(tc.card)) {
                 labels.forEach { (sort, label) ->
@@ -574,7 +579,7 @@ private fun ShiftCard(
     val tc       = LocalThemeColors.current
     val st       = LocalStrings.current
     val settings = LocalSettings.current
-    val rides    by rideVm.getRidesForShift(shift).collectAsState(initial = emptyList())
+    val rides    by rideVm.getRidesForShift(shift).collectAsStateWithLifecycle(initialValue = emptyList())
 
     val sdfDate = SimpleDateFormat("dd.MM.yyyy", Locale.getDefault())
     val sdfTime = SimpleDateFormat("HH:mm", Locale.getDefault())
@@ -741,12 +746,12 @@ private fun ShiftDetailPanel(shift: Shift, rides: List<Ride>, rideVm: RideViewMo
     var showDetail    by remember { mutableStateOf(false) }
     var showGate      by remember { mutableStateOf(false) }
     var selectedRide  by remember { mutableStateOf<Ride?>(null) }
-    val zones         by rideVm.allZones.collectAsState(initial = emptyList())
-    val zoneWaits     by rideVm.getZoneWaitsByShift(shift.id).collectAsState(initial = emptyList())
-    val pauseSessions by rideVm.getShiftPausesByShift(shift.id).collectAsState(initial = emptyList())
-    val allExpenses   by rideVm.allExpenses.collectAsState(initial = emptyList())
-    val allShifts     by rideVm.allShifts.collectAsState(initial = emptyList())
-    val chartScale    by rideVm.chartScale.collectAsState()
+    val zones         by rideVm.allZones.collectAsStateWithLifecycle(initialValue = emptyList())
+    val zoneWaits     by rideVm.getZoneWaitsByShift(shift.id).collectAsStateWithLifecycle(initialValue = emptyList())
+    val pauseSessions by rideVm.getShiftPausesByShift(shift.id).collectAsStateWithLifecycle(initialValue = emptyList())
+    val allExpenses   by rideVm.allExpenses.collectAsStateWithLifecycle(initialValue = emptyList())
+    val allShifts     by rideVm.allShifts.collectAsStateWithLifecycle(initialValue = emptyList())
+    val chartScale    by rideVm.chartScale.collectAsStateWithLifecycle()
     val isPremium      = LocalIsPremium.current
     val onUpgrade      = LocalOnUpgrade.current
 
@@ -1048,17 +1053,7 @@ private fun ShiftMapDialog(shift: Shift, rides: List<Ride>, onDismiss: () -> Uni
         rideRoutes.flatMap { (_, pts) -> pts }
     }
 
-    val cameraState = rememberCameraPositionState()
     var selectedRide by remember { mutableStateOf<Ride?>(null) }
-
-    // Fit camera to all routes once map is ready
-    LaunchedEffect(allPoints) {
-        if (allPoints.isEmpty()) return@LaunchedEffect
-        val builder = LatLngBounds.builder()
-        allPoints.forEach { builder.include(it) }
-        val bounds = builder.build()
-        cameraState.move(CameraUpdateFactory.newLatLngBounds(bounds, 80))
-    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1070,40 +1065,24 @@ private fun ShiftMapDialog(shift: Shift, rides: List<Ride>, onDismiss: () -> Uni
                 .background(tc.background)
         ) {
             // -- Map ----------------------------------------------
-            GoogleMap(
-                modifier            = Modifier.fillMaxSize(),
-                cameraPositionState = cameraState,
-                uiSettings          = MapUiSettings(zoomControlsEnabled = false, myLocationButtonEnabled = false),
-                properties          = MapProperties(isMyLocationEnabled = false),
-                onMapClick          = { selectedRide = null },
-            ) {
-                rideRoutes.forEachIndexed { idx, (ride, points) ->
-                    val color = RIDE_COLORS[idx % RIDE_COLORS.size]
-                    Polyline(
-                        points    = points,
-                        color     = color,
-                        width     = 10f,
-                        clickable = true,
-                        onClick   = { selectedRide = ride },
-                        zIndex    = idx.toFloat(),
-                    )
-                    // Start marker
-                    Marker(
-                        state = MarkerState(points.first()),
-                        icon  = createLabeledMarker(
-                            android.graphics.Color.argb(
-                                (color.alpha * 255).toInt(),
-                                (color.red   * 255).toInt(),
-                                (color.green * 255).toInt(),
-                                (color.blue  * 255).toInt(),
-                            ),
-                            "${idx + 1}"
-                        ),
-                        title = "${st.ridePrefix}${idx + 1}",
-                        onClick = { m -> selectedRide = ride; m.showInfoWindow(); true }
-                    )
-                }
-            }
+            MapLibreRouteMap(
+                modifier = Modifier.fillMaxSize(),
+                routes = rideRoutes.map { (_, points) -> points.map { it.latitude to it.longitude } },
+                routeColors = rideRoutes.indices.map { idx -> RIDE_COLORS[idx % RIDE_COLORS.size] },
+                markers = rideRoutes.mapIndexedNotNull { idx, (_, points) ->
+                    points.firstOrNull()?.let {
+                        MapLibreMarkerPoint(
+                            lat = it.latitude,
+                            lng = it.longitude,
+                            color = RIDE_COLORS[idx % RIDE_COLORS.size],
+                            radius = 6f,
+                        )
+                    }
+                },
+                fallbackCenter = allPoints.firstOrNull()?.let { it.latitude to it.longitude } ?: (42.15 to 24.75),
+                fallbackZoom = 12.0,
+                onMapClick = { _, _ -> selectedRide = null },
+            )
 
             // -- Top bar -------------------------------------------
             Row(
@@ -1268,10 +1247,10 @@ private fun ShiftDetailDialog(
     val sdfDate  = SimpleDateFormat("dd.MM.yyyy", Locale.getDefault())
     val sdfTime  = SimpleDateFormat("HH:mm",       Locale.getDefault())
     var selectedRide by remember { mutableStateOf<Ride?>(null) }
-    val zoneWaits by rideVm.getZoneWaitsByShift(shift.id).collectAsState(initial = emptyList())
-    val pauseSessions by rideVm.getShiftPausesByShift(shift.id).collectAsState(initial = emptyList())
-    val allExpenses by rideVm.allExpenses.collectAsState(initial = emptyList())
-    val allShifts by rideVm.allShifts.collectAsState(initial = emptyList())
+    val zoneWaits by rideVm.getZoneWaitsByShift(shift.id).collectAsStateWithLifecycle(initialValue = emptyList())
+    val pauseSessions by rideVm.getShiftPausesByShift(shift.id).collectAsStateWithLifecycle(initialValue = emptyList())
+    val allExpenses by rideVm.allExpenses.collectAsStateWithLifecycle(initialValue = emptyList())
+    val allShifts by rideVm.allShifts.collectAsStateWithLifecycle(initialValue = emptyList())
 
     // -- Computed values --------------------------------------
     val sortedRides   = remember(rides) { rides.sortedBy { it.startTime } }
@@ -1436,7 +1415,7 @@ private fun ShiftDetailDialog(
                 Spacer(Modifier.height(12.dp))
 
                 // -- Earnings timeline chart ----------------------
-                val chartScale by rideVm.chartScale.collectAsState()
+                val chartScale by rideVm.chartScale.collectAsStateWithLifecycle()
                 if (sortedRides.isNotEmpty()) {
                     // Use the actual shift duration for completed shifts (better X-axis fit)
                     val actualDurationHours = if (shift.endTime > 0)
@@ -1516,7 +1495,7 @@ private fun ShiftDetailDialog(
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    "Най-дълго чакане без поръчка",
+                                    st.facts.factLongestWait,
                                     color = tc.textPrimary,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -1531,7 +1510,7 @@ private fun ShiftDetailDialog(
                             }
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                formatDurationForShiftHistory(wait.durationMs),
+                                formatDurationForShiftHistory(wait.durationMs, st.hoursAbbr, st.minAbbr),
                                 color = tc.accent,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
@@ -1539,7 +1518,7 @@ private fun ShiftDetailDialog(
                             )
                         }
                     } ?: Text(
-                        "Няма записано чакане по зона",
+                        st.zones.noRidesForZones,
                         color = tc.muted,
                         fontSize = 11.sp,
                     )

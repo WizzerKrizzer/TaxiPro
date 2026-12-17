@@ -2,8 +2,6 @@ package com.taxipro.ui.screens
 
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
-import com.google.android.gms.maps.model.BitmapDescriptor
-import com.google.android.gms.maps.model.BitmapDescriptorFactory
 
 data class ThemeColors(
     val background: Color,   // main screen bg (was: Dark)
@@ -96,38 +94,3 @@ val ForestColors = ThemeColors(
 )
 
 val LocalThemeColors = compositionLocalOf { DarkColors }
-
-// ── Shared map marker ────────────────────────────────────────────
-fun createLabeledMarker(bgColor: Int, letter: String): BitmapDescriptor {
-    val size   = 72
-    val bitmap = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
-    val canvas = android.graphics.Canvas(bitmap)
-    val paint  = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-
-    // Shadow
-    paint.color      = android.graphics.Color.argb(60, 0, 0, 0)
-    paint.maskFilter = android.graphics.BlurMaskFilter(6f, android.graphics.BlurMaskFilter.Blur.NORMAL)
-    canvas.drawCircle(size / 2f, size / 2f + 3f, size / 2f - 4f, paint)
-    paint.maskFilter = null
-
-    // Fill
-    paint.color = bgColor
-    canvas.drawCircle(size / 2f, size / 2f, size / 2f - 4f, paint)
-
-    // White border
-    paint.color       = android.graphics.Color.WHITE
-    paint.style       = android.graphics.Paint.Style.STROKE
-    paint.strokeWidth = 4f
-    canvas.drawCircle(size / 2f, size / 2f, size / 2f - 4f, paint)
-
-    // Letter
-    paint.style     = android.graphics.Paint.Style.FILL
-    paint.color     = android.graphics.Color.WHITE
-    paint.textSize  = 30f
-    paint.textAlign = android.graphics.Paint.Align.CENTER
-    paint.typeface  = android.graphics.Typeface.DEFAULT_BOLD
-    val textY = size / 2f - (paint.descent() + paint.ascent()) / 2f
-    canvas.drawText(letter, size / 2f, textY, paint)
-
-    return BitmapDescriptorFactory.fromBitmap(bitmap)
-}

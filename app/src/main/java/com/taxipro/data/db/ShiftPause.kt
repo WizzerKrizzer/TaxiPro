@@ -4,12 +4,18 @@ import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Entity
 import androidx.room.Insert
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
-@Entity(tableName = "shift_pause_sessions")
+@Entity(
+    tableName = "shift_pause_sessions",
+    indices = [
+        Index(value = ["shiftId", "startTime"], name = "index_shift_pause_sessions_shiftId_startTime"),
+    ],
+)
 data class ShiftPauseSession(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val shiftId: Long = 0,

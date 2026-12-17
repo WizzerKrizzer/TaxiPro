@@ -31,8 +31,8 @@ fun MoreMenuScreen(
     val isPremium by premiumVm.isPremium.collectAsState(initial = false)
 
     val items = listOf(
-        MoreItem("история",       Icons.Default.History,        st.rideHistoryTitle,     st.rideHistorySub,     tc.accent),
-        MoreItem("история_смени", Icons.Default.WorkHistory,    st.shiftHistoryTitle,    st.shiftHistorySub,    tc.green),
+        MoreItem("\u0438\u0441\u0442\u043e\u0440\u0438\u044f",       Icons.Default.History,        st.rideHistoryTitle,     st.rideHistorySub,     tc.accent),
+        MoreItem("\u0438\u0441\u0442\u043e\u0440\u0438\u044f_\u0441\u043c\u0435\u043d\u0438", Icons.Default.WorkHistory,    st.shiftHistoryTitle,    st.shiftHistorySub,    tc.green),
         MoreItem("calc",          Icons.Default.Calculate,      st.calculatorLabel,      st.calculatorSub,      tc.blue),
         MoreItem("zones",         Icons.Default.LocationOn,     st.zones.zonesTitle,     st.zones.zonesSub,     Color(0xFFFF8F00)),
         MoreItem("export",        Icons.Default.FileDownload,   st.export.menuTitle,     st.export.menuSub,     Color(0xFF8E24AA)),
@@ -49,7 +49,7 @@ fun MoreMenuScreen(
         Text(st.moreSub, color = tc.muted, fontSize = 13.sp)
         Spacer(Modifier.height(20.dp))
 
-        // ── Premium card (always at top) ─────────────────────────────────────
+        // Premium card (always at top)
         PremiumMenuCard(
             isPremium = isPremium,
             title     = st.premium.menuTitle,
@@ -97,7 +97,7 @@ private fun PremiumMenuCard(
                     .background(Gold.copy(alpha = 0.18f), RoundedCornerShape(12.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("👑", fontSize = 22.sp)
+                Icon(Icons.Default.Star, null, tint = Gold, modifier = Modifier.size(26.dp))
             }
             Column(Modifier.weight(1f)) {
                 Text(title, color = Gold, fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -150,3 +150,4 @@ private fun MoreMenuCard(item: MoreItem, onClick: () -> Unit) {
         }
     }
 }
+

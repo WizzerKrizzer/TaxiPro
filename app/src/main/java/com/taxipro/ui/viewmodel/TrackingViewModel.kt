@@ -2,13 +2,13 @@ package com.taxipro.ui.viewmodel
 
 import android.app.Application
 import android.content.*
-import android.content.pm.PackageManager
 import android.location.Geocoder
 import androidx.lifecycle.*
+import com.taxipro.BuildConfig
 import com.taxipro.data.db.*
 import com.taxipro.data.db.Tariff
-import com.taxipro.data.network.DirectionsApi
-import com.taxipro.data.network.GoogleMapsRequestCache
+import com.taxipro.data.network.GeoapifyApi
+import com.taxipro.data.network.GeoapifyRequestCache
 import com.taxipro.service.GpsTrackingService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -124,6 +124,8 @@ class TrackingViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _lastEndedShift = MutableStateFlow<Shift?>(null)
     val lastEndedShift: StateFlow<Shift?> = _lastEndedShift.asStateFlow()
+    private var lastPersistedShiftKm = 0.0
+    private var lastShiftKmPersistMs = 0L
 
     fun startShift() = viewModelScope.launch {
         val dao   = db.shiftDao()
@@ -138,6 +140,8 @@ class TrackingViewModel(app: Application) : AndroidViewModel(app) {
                 currentShiftPauseStartedAt = 0L,
             )
         }
+        lastPersistedShiftKm = 0.0
+        lastShiftKmPersistMs = 0L
         shiftPauseStartMs = 0L
         sendAction(GpsTrackingService.ACTION_SHIFT_START, shiftId)
     }
@@ -163,7 +167,7 @@ class TrackingViewModel(app: Application) : AndroidViewModel(app) {
         val ended  = active.copy(
             endTime  = System.currentTimeMillis(),
             isActive = false,
-            totalKm  = _state.value.shiftTotalKm,
+            totalKm  = maxOf(_state.value.shiftTotalKm, active.totalKm),
         )
         dao.updateShift(ended)
         _lastEndedShift.value = ended
@@ -224,12 +228,16 @@ class TrackingViewModel(app: Application) : AndroidViewModel(app) {
             val points    = (flatRoute.indices step 2).map { i ->
                 Pair(flatRoute[i], flatRoute[i + 1])
             }
+            val incomingShiftKm = intent.getDoubleExtra(
+                GpsTrackingService.EXTRA_SHIFT_KM,
+                _state.value.shiftTotalKm,
+            )
             _state.update { s -> s.copy(
                 currentLat   = intent.getDoubleExtra(GpsTrackingService.EXTRA_LAT,      s.currentLat),
                 currentLng   = intent.getDoubleExtra(GpsTrackingService.EXTRA_LNG,      s.currentLng),
                 speedKmh     = intent.getDoubleExtra(GpsTrackingService.EXTRA_SPEED,    s.speedKmh),
                 totalKm      = intent.getDoubleExtra(GpsTrackingService.EXTRA_KM,       s.totalKm),
-                shiftTotalKm = intent.getDoubleExtra(GpsTrackingService.EXTRA_SHIFT_KM, s.shiftTotalKm),
+                shiftTotalKm = incomingShiftKm,
                 waitMinutes  = intent.getDoubleExtra(GpsTrackingService.EXTRA_WAIT_MIN, s.waitMinutes),
                 currentPrice = intent.getDoubleExtra(GpsTrackingService.EXTRA_PRICE,    s.currentPrice),
                 isWaiting    = intent.getBooleanExtra(GpsTrackingService.EXTRA_IS_WAITING, s.isWaiting),
@@ -237,6 +245,21 @@ class TrackingViewModel(app: Application) : AndroidViewModel(app) {
                 waitSeconds    = intent.getDoubleExtra("wait_seconds",    s.waitSeconds),
                 elapsedSeconds = intent.getLongExtra("elapsed_seconds",   s.elapsedSeconds),
             )}
+            persistActiveShiftKmIfNeeded(incomingShiftKm)
+        }
+    }
+
+    private fun persistActiveShiftKmIfNeeded(shiftKm: Double) {
+        val active = activeShift.value ?: return
+        if (shiftKm <= active.totalKm) return
+        val now = System.currentTimeMillis()
+        val enoughDistance = shiftKm - lastPersistedShiftKm >= 0.1
+        val enoughTime = now - lastShiftKmPersistMs >= 30_000L
+        if (!enoughDistance && !enoughTime) return
+        lastPersistedShiftKm = shiftKm
+        lastShiftKmPersistMs = now
+        viewModelScope.launch {
+            db.shiftDao().updateShift(active.copy(totalKm = shiftKm))
         }
     }
 
@@ -260,6 +283,8 @@ class TrackingViewModel(app: Application) : AndroidViewModel(app) {
 
         val intent = Intent(getApplication(), GpsTrackingService::class.java).apply {
             action = GpsTrackingService.ACTION_START
+            putExtra("shiftId",       activeShift.value?.id ?: 0L)
+            putExtra("existingShiftKm", maxOf(_state.value.shiftTotalKm, activeShift.value?.totalKm ?: 0.0))
             putExtra("startFee",      rStartFee)
             putExtra("pricePerKm",    rPerKm)
             putExtra("pricePerMin",   rPerMin)
@@ -484,21 +509,19 @@ class TrackingViewModel(app: Application) : AndroidViewModel(app) {
                 } else ""
             } catch (_: Exception) { "" }
 
-            localAddress.ifBlank {
-                reverseGeocodeWithGoogle(lat, lng)
-            }
+            localAddress.ifBlank { reverseGeocodeWithGeoapify(lat, lng) }
         }
     }
 
-    private suspend fun reverseGeocodeWithGoogle(lat: Double, lng: Double): String {
-        val apiKey = getGoogleMapsApiKey()
+    private suspend fun reverseGeocodeWithGeoapify(lat: Double, lng: Double): String {
+        val apiKey = BuildConfig.GEOAPIFY_API_KEY
         if (apiKey.isBlank()) return ""
 
         return try {
             val app = getApplication<Application>()
-            GoogleMapsRequestCache.cachedReverseGeocode(
+            GeoapifyRequestCache.cachedReverseGeocode(
                 context = app,
-                api = DirectionsApi.create(),
+                api = GeoapifyApi.create(),
                 lat = lat,
                 lng = lng,
                 apiKey = apiKey,
@@ -506,24 +529,12 @@ class TrackingViewModel(app: Application) : AndroidViewModel(app) {
             )
                 .results
                 .firstOrNull()
-                ?.formatted_address
+                ?.formatted
                 .orEmpty()
         } catch (_: Exception) {
             ""
         }
     }
-
-    private fun getGoogleMapsApiKey(): String =
-        try {
-            val app = getApplication<Application>()
-            val ai = app.packageManager.getApplicationInfo(
-                app.packageName,
-                PackageManager.GET_META_DATA,
-            )
-            ai.metaData?.getString("com.google.android.geo.API_KEY").orEmpty()
-        } catch (_: Exception) {
-            ""
-        }
 
     fun saveCalculatedRide(
         km: Double, waitMin: Double, price: Double,

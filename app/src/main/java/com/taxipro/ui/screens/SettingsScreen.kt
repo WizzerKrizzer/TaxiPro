@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.*
 import com.taxipro.data.db.*
 import com.taxipro.BuildConfig
 import com.taxipro.ui.theme.AppStrings
+import com.taxipro.ui.theme.LocalSettings
 import com.taxipro.ui.theme.LocalStrings
 import com.taxipro.ui.viewmodel.TrackingViewModel
 import kotlinx.coroutines.launch
@@ -376,6 +377,7 @@ fun TariffEditDialog(
 ) {
     val tc   = LocalThemeColors.current
     val st   = LocalStrings.current
+    val settings = LocalSettings.current
     val sym  = currency.symbol
     val unit = distanceUnit.shortLabel
 
@@ -455,8 +457,8 @@ fun TariffEditDialog(
                 } else {
                     expenses.forEachIndexed { idx, exp ->
                         val freqLabel = when (exp.freq) {
-                            ExpenseFrequency.PER_DAY   -> "На ден"
-                            ExpenseFrequency.PER_WEEK  -> "На седмица"
+                            ExpenseFrequency.PER_DAY   -> if (settings.language == AppLanguage.BG) "На ден" else "Per day"
+                            ExpenseFrequency.PER_WEEK  -> if (settings.language == AppLanguage.BG) "На седмица" else "Per week"
                             ExpenseFrequency.PER_RIDE  -> st.freqPerRide
                             ExpenseFrequency.PER_SHIFT -> st.freqPerShift
                             ExpenseFrequency.PER_MONTH -> st.freqPerMonth
@@ -546,7 +548,7 @@ fun TariffEditDialog(
                 onClick = {
                     if (name.isBlank()) { nameError = true; return@Button }
                     if (autoEnabled) {
-                        validateAutoWindow(tariff.id, autoStart, autoEnd, existingTariffs)?.let {
+                        validateAutoWindow(tariff.id, autoStart, autoEnd, existingTariffs, st)?.let {
                             autoError = it
                             return@Button
                         }
@@ -601,6 +603,7 @@ fun ExpenseEditDialog(
 ) {
     val tc  = LocalThemeColors.current
     val st  = LocalStrings.current
+    val settings = LocalSettings.current
     val sym = currency.symbol
 
     var name      by remember { mutableStateOf("") }
@@ -646,8 +649,8 @@ fun ExpenseEditDialog(
                         .background(tc.cardAlt, RoundedCornerShape(8.dp))
                 ) {
                     listOf(
-                        ExpenseFrequency.PER_DAY to "Per day",
-                        ExpenseFrequency.PER_WEEK to "Per week",
+                        ExpenseFrequency.PER_DAY to if (settings.language == AppLanguage.BG) "На ден" else "Per day",
+                        ExpenseFrequency.PER_WEEK to if (settings.language == AppLanguage.BG) "На седмица" else "Per week",
                         ExpenseFrequency.PER_RIDE  to st.freqPerRide,
                         ExpenseFrequency.PER_SHIFT to st.freqPerShift,
                         ExpenseFrequency.PER_MONTH to st.freqPerMonth,
@@ -1053,8 +1056,9 @@ private fun validateAutoWindow(
     start: Int,
     end: Int,
     existingTariffs: List<Tariff>,
+    st: AppStrings,
 ): String? {
-    if (start == end) return "Началният и крайният час трябва да са различни."
+    if (start == end) return "${st.fromLabel} ${st.calc.timeLabel} != ${st.toLabel} ${st.calc.timeLabel}"
 
     val conflicting = existingTariffs
         .filter { it.autoEnabled && it.id != currentTariffId }
@@ -1066,7 +1070,7 @@ private fun validateAutoWindow(
         }
 
     return conflicting?.let {
-        "Автоактивирането се препокрива с \"${it.name}\" (${formatAutoTime(it.autoStartMinuteOfDay())} - ${formatAutoTime(it.autoEndMinuteOfDay())})."
+        "${st.autoActivate}: \"${it.name}\" (${formatAutoTime(it.autoStartMinuteOfDay())} - ${formatAutoTime(it.autoEndMinuteOfDay())})"
     }
 }
 

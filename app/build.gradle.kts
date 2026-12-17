@@ -1,8 +1,17 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
+}
+
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) {
+        file.inputStream().use { load(it) }
+    }
 }
 
 if (file("google-services.json").exists()) {
@@ -13,14 +22,41 @@ android {
     namespace = "com.taxipro"
     compileSdk = 35
 
+    val mapsApiKey = providers.gradleProperty("MAPS_API_KEY")
+        .orElse(providers.environmentVariable("MAPS_API_KEY"))
+        .getOrElse(localProperties.getProperty("MAPS_API_KEY", ""))
+    val geoapifyApiKey = providers.gradleProperty("GEOAPIFY_API_KEY")
+        .orElse(providers.environmentVariable("GEOAPIFY_API_KEY"))
+        .getOrElse(
+            localProperties.getProperty(
+                "GEOAPIFY_API_KEY",
+                localProperties.getProperty("MAPS_API_KEY", ""),
+            )
+        )
+    val admobAppId = providers.gradleProperty("ADMOB_APP_ID")
+        .orElse(providers.environmentVariable("ADMOB_APP_ID"))
+        .getOrElse(localProperties.getProperty("ADMOB_APP_ID", "ca-app-pub-3940256099942544~3347511713"))
+
     defaultConfig {
         applicationId = "com.taxipro"
         minSdk = 26
         targetSdk = 35
         versionCode = 5
         versionName = "1.1.0"
-        resValue("string", "admob_app_id", providers.gradleProperty("ADMOB_APP_ID")
-            .getOrElse("ca-app-pub-6621304807079356~7365210074"))
+        manifestPlaceholders["MAPS_API_KEY"] = mapsApiKey
+        buildConfigField("String", "GEOAPIFY_API_KEY", "\"$geoapifyApiKey\"")
+        resValue("string", "admob_app_id", admobAppId)
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+        }
     }
 
     buildFeatures {
@@ -38,9 +74,11 @@ android {
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.activity.compose)
     implementation("androidx.preference:preference-ktx:1.2.1")
-    implementation("com.google.maps.android:maps-compose:6.1.0")
+    implementation(libs.androidx.profileinstaller)
+    implementation("org.maplibre.gl:android-sdk:13.0.2")
 
     val composeBom = platform(libs.androidx.compose.bom)
     implementation(composeBom)
@@ -57,7 +95,6 @@ dependencies {
 
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.play.services.location)
-    implementation("com.google.android.gms:play-services-maps:19.0.0")
     implementation(libs.retrofit)
     implementation(libs.retrofit.gson)
     implementation(libs.kotlinx.coroutines.android)
