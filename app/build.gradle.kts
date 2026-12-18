@@ -16,6 +16,13 @@ val localProperties = Properties().apply {
 
 if (file("google-services.json").exists()) {
     apply(plugin = "com.google.gms.google-services")
+    if (!file("google-services.json").readText().contains("\"com.taxipro.debug\"")) {
+        tasks.configureEach {
+            if (name == "processDebugGoogleServices") {
+                enabled = false
+            }
+        }
+    }
 }
 
 android {
@@ -43,12 +50,18 @@ android {
         targetSdk = 35
         versionCode = 6
         versionName = "1.2.0"
+        manifestPlaceholders["appName"] = "TaxiPro"
         manifestPlaceholders["MAPS_API_KEY"] = mapsApiKey
         buildConfigField("String", "GEOAPIFY_API_KEY", "\"$geoapifyApiKey\"")
         resValue("string", "admob_app_id", admobAppId)
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-test"
+            manifestPlaceholders["appName"] = "TaxiPro Test"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
