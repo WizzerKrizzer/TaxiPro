@@ -26,3 +26,6 @@ local.properties
 
 # Logs
 *.log
+
+# Local Play Store marketing assets
+play-tablet-screenshots/

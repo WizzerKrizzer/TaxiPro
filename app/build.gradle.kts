@@ -41,8 +41,8 @@ android {
         applicationId = "com.taxipro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.1.0"
+        versionCode = 6
+        versionName = "1.2.0"
         manifestPlaceholders["MAPS_API_KEY"] = mapsApiKey
         buildConfigField("String", "GEOAPIFY_API_KEY", "\"$geoapifyApiKey\"")
         resValue("string", "admob_app_id", admobAppId)

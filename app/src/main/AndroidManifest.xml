@@ -20,10 +20,6 @@
         android:label="TaxiPro"
         android:theme="@style/Theme.TaxiPro">
 
-        <meta-data
-            android:name="com.google.android.geo.API_KEY"
-            android:value="${MAPS_API_KEY}" />
-
         <!-- AdMob sample app ID. Replace with the real app ID before publishing ads. -->
         <meta-data
             android:name="com.google.android.gms.ads.APPLICATION_ID"

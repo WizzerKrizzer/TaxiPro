@@ -16,6 +16,12 @@
 # debugging stack traces.
 #-keepattributes SourceFile,LineNumberTable
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep generic signatures for Gson / Retrofit deserialization
+-keepattributes Signature,InnerClasses,EnclosingMethod
+
+# Keep Geoapify API and cache Gson models
+-keep class com.taxipro.data.network.** { *; }
+
+# Keep BackupManager and Room database models serialized with Gson
+-keep class com.taxipro.data.export.** { *; }
+-keep class com.taxipro.data.db.** { *; }

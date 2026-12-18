@@ -8,9 +8,11 @@ import com.google.gson.GsonBuilder
 import com.taxipro.data.db.AppDatabase
 import com.taxipro.data.db.Ride
 import com.taxipro.data.db.Shift
+import com.taxipro.data.db.ShiftPauseSession
 import com.taxipro.data.db.Tariff
 import com.taxipro.data.db.TariffExpense
 import com.taxipro.data.db.Zone
+import com.taxipro.data.db.ZoneWaitSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -20,13 +22,15 @@ import java.util.Date
 import java.util.Locale
 
 private data class TaxiProBackup(
-    val version: Int = 2,
+    val version: Int = 3,
     val createdAt: Long = System.currentTimeMillis(),
-    val rides: List<Ride> = emptyList(),
-    val shifts: List<Shift> = emptyList(),
-    val tariffs: List<Tariff> = emptyList(),
-    val tariffExpenses: List<TariffExpense> = emptyList(),
-    val zones: List<Zone> = emptyList(),
+    val rides: List<Ride>? = emptyList(),
+    val shifts: List<Shift>? = emptyList(),
+    val tariffs: List<Tariff>? = emptyList(),
+    val tariffExpenses: List<TariffExpense>? = emptyList(),
+    val zones: List<Zone>? = emptyList(),
+    val zoneWaitSessions: List<ZoneWaitSession>? = emptyList(),
+    val shiftPauseSessions: List<ShiftPauseSession>? = emptyList(),
 )
 
 class BackupManager(private val context: Context) {
@@ -41,6 +45,8 @@ class BackupManager(private val context: Context) {
             tariffs = db.tariffDao().getAll().first(),
             tariffExpenses = db.tariffExpenseDao().getAll().first(),
             zones = db.zoneDao().getAllZonesOnce(),
+            zoneWaitSessions = db.zoneWaitDao().getAllSessionsOnce(),
+            shiftPauseSessions = db.shiftPauseDao().getAllSessions().first(),
         )
         val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
         val file = File(context.cacheDir, "TaxiPro_Backup_${sdf.format(Date())}.taxipro")
@@ -57,21 +63,25 @@ class BackupManager(private val context: Context) {
         val backup = gson.fromJson(json, TaxiProBackup::class.java)
             ?: error("Invalid backup format")
 
-        require(backup.version in 1..2) { "Unsupported backup version" }
+        require(backup.version in 1..3) { "Unsupported backup version" }
 
         val db = AppDatabase.getInstance(context)
         db.withTransaction {
             db.rideDao().deleteAll()
+            db.zoneWaitDao().deleteAll()
+            db.shiftPauseDao().deleteAll()
             db.shiftDao().deleteAll()
             db.tariffExpenseDao().deleteAll()
             db.tariffDao().deleteAll()
             db.zoneDao().deleteAll()
 
-            backup.zones.forEach { db.zoneDao().insertZone(it) }
-            backup.tariffs.forEach { db.tariffDao().upsert(it) }
-            backup.tariffExpenses.forEach { db.tariffExpenseDao().upsert(it) }
-            backup.shifts.forEach { db.shiftDao().insertShift(it) }
-            backup.rides.forEach { db.rideDao().insertRide(it) }
+            backup.zones.orEmpty().forEach { db.zoneDao().insertZone(it) }
+            backup.tariffs.orEmpty().forEach { db.tariffDao().upsert(it) }
+            backup.tariffExpenses.orEmpty().forEach { db.tariffExpenseDao().upsert(it) }
+            backup.shifts.orEmpty().forEach { db.shiftDao().insertShift(it) }
+            backup.rides.orEmpty().forEach { db.rideDao().insertRide(it) }
+            backup.zoneWaitSessions.orEmpty().forEach { db.zoneWaitDao().insertSession(it) }
+            backup.shiftPauseSessions.orEmpty().forEach { db.shiftPauseDao().insertSession(it) }
         }
     }
 }
