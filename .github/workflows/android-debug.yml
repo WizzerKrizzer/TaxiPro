@@ -9,6 +9,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: write
+
 jobs:
   build:
     name: Test & Build Debug APK
@@ -33,7 +36,7 @@ jobs:
       - name: Run unit tests and build Debug APK
         env:
           MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
-          GEOAPIFY_API_KEY: ${{ secrets.GEOAPIFY_API_KEY }}
+          GEOAPIFY_API_KEY: ${{ secrets.GEOAPIFY_API_KEY || secrets.MAPS_API_KEY }}
           ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID || 'ca-app-pub-3940256099942544~3347511713' }}
         run: ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace
 
@@ -43,3 +46,18 @@ jobs:
           name: taxipro-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           retention-days: 14
+
+      - name: Publish TaxiPro Test to Releases
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp app/build/outputs/apk/debug/*.apk TaxiPro-Test.apk
+          SHORT_SHA="${GITHUB_SHA::7}"
+          NOTES="Последна автоматична тестова версия (${SHORT_SHA}). Инсталира се отделно като **TaxiPro Test**, без да засяга официалното TaxiPro."
+          if gh release view latest-test >/dev/null 2>&1; then
+            gh release upload latest-test TaxiPro-Test.apk --clobber
+            gh release edit latest-test --title "TaxiPro Test (Latest)" --notes "$NOTES"
+          else
+            gh release create latest-test TaxiPro-Test.apk --prerelease --title "TaxiPro Test (Latest)" --notes "$NOTES"
+          fi
